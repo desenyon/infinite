@@ -33,6 +33,12 @@ it again. Pixels are the most expensive encoding of a UI that the OS already exp
 | Cache-aware pruning | `history.py` | Old images and outputs are removed only in sweeps (rewriting a cached prefix costs 1.25–2×, reading it 0.05–0.1×) |
 | Web content in native apps | `tools/ax_macos.py` | `AXManualAccessibility` makes Electron/Chromium apps expose their DOM to the AX outline |
 | Trajectory cache | `macros.py` | Successful runs are saved as replayable scripts with stable locators (`ax press @Finder>window"Docs">button"Save"`); repeat tasks run with **zero** model tokens, falling back to the model only at the failing step |
+| Generalized replay | `macros.py` | Literals that the task shares with its steps (paths, URLs, emails, quoted strings, file names, numbers) become typed params; a template regex matches *variants* of a solved task, and bound values must fit their kind's safe pattern |
+| Apps as APIs | `tools/script.py` | Scripting dictionaries read straight from the bundle's `.sdef` (no Xcode), standard suites folded to one line: Notes 256 tok. One `osa`/`jxa` script replaces a GUI sequence; Shortcuts and the clipboard ride along |
+| Terminals as screens | `tools/term.py` | PTY + VT100 emulation (pyte): interactive programs are read as their rendered screen, later reads as diffs; `top` emits ~2.5k tok/5 s of escape codes, its screen is ~700 |
+| Model cascade | `agent.py` (`Cascade`) | Start on a cheap model; after N stalled steps the same history moves to a strong model. Steps are priced at the model that ran them |
+| Follow-up turns | `agent.py`, `host.py` | A new task appends to the finished conversation and keeps the registry (shell, terminals, AX ids), so the whole prior prefix is a cache read |
+| Policy + caps | `policy.py`, `agent.py` (`Limits`) | `~/.infinite/policy.toml`: deny/allow/confirm command regexes, off-limits apps (AX, glance, sdef, scripts), cost/token/step caps checked before every call |
 | Accounting | `ledger.py` | Per-step input/output/cache-read/cache-write tokens, raw-vs-sent observation tokens (measured savings), JSONL traces |
 | Reach every agent | `mcp.py` | MCP stdio server exposing a single `run` tool (one schema, not dozens) so Claude Code, Codex, Cursor, etc. get the same compressed tools |
 
@@ -76,14 +82,14 @@ automatic prefix caching is exploited by the append-only history). All return
 
 ## Roadmap
 
-1. **v0 (this commit)**: everything above, macOS AX + Playwright web + Vision OCR + pixel fallback.
-2. Native app: per-app permission scopes, a run history browser in the panel, a signed and notarized build with an embedded Python.
-3. Persistent PTY sessions for interactive CLIs (REPLs, ssh, TUI apps rendered as text grids with diffs).
-4. App adapters: per-app scripting dictionaries (AppleScript/JXA/Shortcuts) surfaced as commands, so
-   "Mail: send", "Calendar: add" never touch the GUI.
-5. Learned routing: per-(app, intent) stats from the ledger choose modality automatically.
-6. Parameterized macro induction (generalize literals across runs) and semantic macro lookup.
-7. Small-model delegation: a cheap local model handles observation→locator grounding; the
-   frontier model only plans.
-8. Linux (AT-SPI) and Windows (UIA) accessibility backends behind the same outline format.
-9. Sandboxed execution (macOS `sandbox-exec` profiles, containers) and policy files.
+Shipped: macOS AX + Playwright web + Vision OCR + pixel fallback; native app; live PTY terminals;
+app scripting dictionaries; parameterized macro induction; model cascade; spend caps and policy
+files; follow-up turns.
+
+1. Learned routing: per-(app, intent) stats from the ledger pick the modality and the starting
+   model of the cascade automatically.
+2. Semantic macro lookup (embedding match over templates) on top of the literal-slot matcher.
+3. Small-model grounding: a local model resolves observation → locator; the frontier model plans.
+4. Linux (AT-SPI) and Windows (UIA) accessibility backends behind the same outline format.
+5. Sandboxed execution (`sandbox-exec` profiles, containers) selectable per policy rule.
+6. A signed, notarized app bundle with an embedded Python.

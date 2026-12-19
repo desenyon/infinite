@@ -5,8 +5,8 @@
 <h1 align="center">Infinite</h1>
 
 <p align="center">
-  <b>A computer-use agent that reads your Mac as text, acts before it looks, and is warm before you press Enter.</b><br>
-  Any model: Claude, OpenAI, or open weights on Ollama, vLLM, LM Studio and OpenRouter.
+  <b>A computer-use agent that reads your Mac as text, scripts apps instead of clicking them, and is warm before you press Enter.</b><br>
+  Shell, files, native apps, live terminals and the web, on any model: Claude, OpenAI, or open weights on Ollama, vLLM, LM Studio and OpenRouter.
 </p>
 
 <p align="center">
@@ -14,16 +14,17 @@
 </p>
 
 <p align="center">
-  <b>36 ms</b> host start · <b>136 ms</b> to read the app you're in · <b>0</b> look-first round trips ·
-  <b>99.7%</b> of tool output kept out of context · <b>0 tokens</b> for a repeated task
+  <b>36 ms</b> host start · <b>0</b> look-first round trips · <b>99.7%</b> of tool output kept out of context ·
+  <b>256 tok</b> to learn the Notes API · <b>98%</b> cached follow-ups · <b>0 tokens</b> for a repeated task <i>or a variant of it</i>
 </p>
 
 ---
 
 Screen-watching agents (OpenAI's Skydive, screenshot loops) pay for vision on every step: they
-look, act, then look again. Infinite drives the shell, files, native apps and the browser through
-their **text interfaces**: accessibility trees, aria snapshots and CLIs. Its work goes into making
-every model call shorter, rarer and earlier.
+look, act, then look again. Infinite moves past the cursor. It drives the shell, files, native apps,
+interactive terminals and the browser through their **machine interfaces**: scripting dictionaries,
+accessibility trees, PTYs, aria snapshots and CLIs. A cursor click is the last resort. All of its
+design goes into making every model call **shorter, rarer, earlier and cheaper**.
 
 ## Why it's fast
 
@@ -58,11 +59,60 @@ above).
 | `ps aux` | 101k tokens of terminal | **981 tokens** (salient head/tail, runs collapsed) |
 | Last night's logs (demo) | — | 391k raw → 1.3k sent (**99.7%** kept out) |
 
-### 5 · Repeat work is free
-A finished run is saved as a trajectory with stable element locators. The same task later **replays
-with zero model calls**. If the UI drifted, the model takes over from the failed step.
+## Why it's cheap
 
-### 6 · Every run comes with a receipt
+### 5 · Apps are APIs, not screens
+Most Mac apps ship a scripting dictionary. `sdef Notes` reads it straight from the app bundle (no
+Xcode) as a compact outline, with the standard suites folded to one line. That's **256 tokens for
+all of Notes**: 197 for Reminders, 352 for Calendar. Then one `osa` script does the whole job off
+screen: no observation, no element ids, no focus changes, nothing moving under your cursor.
+
+```
+sdef Notes note
+osa <<E
+tell application "Notes" to make new note at folder "Notes" with properties {name:"Groceries", body:"eggs, milk"}
+E
+done created "Groceries"
+```
+
+The GUI path for the same task (open, find "New Note", press, type title, type body, check) is
+5–8 actions plus outlines. `jxa`, `shortcuts run NAME` and `clip`/`clip set` ride along.
+`do shell script` inside a script is held to the same risky-command policy as `$`.
+
+### 6 · Interactive programs read as screens, not byte streams
+`term open py python3`, `term send py "x = 6*7{enter}"`, `term read py`. REPLs, `ssh`, `psql`,
+debuggers, `top` and full-screen TUIs run in a real PTY behind a VT100 emulator. The model reads the
+**rendered screen**, and later reads are diffs. `top` writes about 2.5k tokens of escape codes every
+5 seconds; its screen is ~700 tokens, and an unchanged screen reads back as `(no change)`. Keys use
+`{enter} {up} {tab} {esc} {ctrl-c}`. The PTY is the controlling terminal, so ^C really interrupts.
+Waits end when the screen goes quiet or `--until PROMPT` appears: no sleep-and-poll loops.
+
+### 7 · A cheap model first, a strong one only when it's needed
+`--cascade claude-sonnet-5-5` starts the run on `-m` (say Haiku 5.5, 20× cheaper per input token)
+and hands the **same history** to the strong model after two stalled steps (a failed command or an
+unparsable reply). Most runs never stall, so they cost cheap-model prices. The hard ones pay
+strong-model prices only from the step where they got hard, and the strong model inherits
+everything the cheap one already observed. Each step is priced at the model that ran it.
+
+### 8 · Follow-ups ride the cache
+After a run, Enter continues the **same session**: same history, same shell, same terminals, same
+AX ids. Everything before the new task is a prompt-cache read. In the demo, the follow-up is
+**98% cached** and needs 2 calls:
+
+<p align="center">
+  <img src="docs/media/followup.png" width="720" alt="A follow-up turn: the first run collapsed above, the follow-up question answered in 2 model calls with 98% of the prompt cached">
+</p>
+
+### 9 · Repeat work is free, and so are its variants
+A finished run is saved as a trajectory with stable element locators. Literals that the task shares
+with its steps become **typed parameters**: `copy ./src/f1.txt into ./out_a` is saved as
+`copy {path1} into {path2}`, so `Copy ./src/f3.txt into ./out_b` **replays with zero model calls**.
+Bound values must fit their kind's safe pattern (a path can't carry `; rm -rf ~`), and only whole
+tokens are replaced (`5` in `head -5` is a parameter, the `5` in `2025` is not). If the UI drifted,
+the model takes over from the failed step. Follow-ups never replay or teach trajectories, because
+they lean on context.
+
+### 10 · Every run comes with a receipt
 Prompt tokens, cached share, output, tokens kept out of context, time to first action and dollars,
 per model call. The bar shows them live. The terminal UI, the `infinite runs` ledger and the web
 dashboard show them afterwards.
@@ -70,6 +120,31 @@ dashboard show them afterwards.
 <p align="center">
   <img src="docs/media/panel-done.png" width="720" alt="A finished run: time to first action, total time, 6 model calls, 8.7k prompt tokens, 77% cached, 389k tokens kept out of context">
 </p>
+
+## Why it's safe
+
+- **Auto or Confirm.** Hands-off, or approve every command that changes something.
+- **Built-in risky-command policy**: `sudo`, `rm -rf /`, force pushes and `curl | sh` always ask,
+  including inside AppleScript (`do shell script`), and text typed into a live terminal.
+- **Your policy file**, `~/.infinite/policy.toml`:
+
+  ```toml
+  [commands]
+  deny    = ["git push", "\\bdd\\b"]          # never, no prompt
+  confirm = ["brew install", "pip install"]  # always ask, even with --yolo
+  allow   = ["rm -rf \\./build"]              # skip the built-in prompt
+
+  [apps]
+  deny = ["Messages", "Mail", "1Password"]   # never read or driven: AX, glance, sdef, scripts
+
+  [limits]
+  max_cost = 0.50       # USD per run
+  max_tokens = 400000   # for unpriced/local models
+  max_steps = 30
+  ```
+
+- **Hard spend caps**: `--max-cost` / `--max-tokens` (or Settings › Efficiency) stop a run
+  *before* the call that would cross them, with status `limit`.
 
 ## The Mac app
 
@@ -82,8 +157,14 @@ dashboard show them afterwards.
 - **⌥Space**: tap to open the bar, hold to talk (on-device speech where supported), release to run.
 - **Never steals focus**: the bar is a non-activating panel. When a run starts it yields the
   keyboard, so the agent's keystrokes land in your app.
-- **Any model** from one menu. Keys live in the Keychain, and keys exported in your shell profile
-  are picked up automatically.
+- **Follow-ups**: after a run, keep typing. Earlier turns collapse above the live one with their
+  calls, tokens and cache share. ⌘N starts fresh.
+- **Escalation you can see**: when the cascade moves to the strong model, a chip shows the model
+  and the step where it happened is marked.
+- **Tool icons per action**: shell, files, app scripts, terminals, AX, web and screen are told apart at a glance.
+- **Any model** from one menu, with a per-provider "escalate to" model and a per-run spend cap in
+  Settings › Efficiency. Keys live in the Keychain, and keys exported in your shell profile are
+  picked up automatically.
 - **No ports**: the app owns the agent process and talks to it over stdio.
 
 ## Measured
@@ -110,7 +191,12 @@ Measured on an M-series MacBook with macOS 27.2, as the median of 3 runs. Reprod
 | Latency | one action per round trip | commands run as the model streams |
 | Failed step | model finishes its reply | stream cut at the failure |
 | Cold start | first call writes the cache | prewarmed while you type |
-| Repeat task | full re-run | replay, 0 tokens |
+| Scriptable apps | clicked through, step by step | `sdef` + one `osa` script, off-screen |
+| Interactive CLIs / TUIs | screenshots of a terminal window | PTY screens + diffs |
+| Model choice per step | one model | cheap first, strong on stall, same history |
+| Follow-up task | new context, or images re-sent | same session, prefix from cache |
+| Repeat task | full re-run | replay, 0 tokens (variants too) |
+| Spend control | — | per-run cost/token caps, policy file |
 | Models | one vendor | any; no native tool calling needed |
 | Other agents | — | MCP server: Claude Code, Codex and Cursor get it as one `run` tool |
 
@@ -159,7 +245,12 @@ infinite run -p ollama -m qwen3:14b "what is using port 8080? kill it"
 ```
 
 ```bash
-infinite run -p openai -m gpt-5 -t ax "In Notes, create a note titled Groceries with eggs and milk"
+infinite run -m claude-haiku-5-5 --cascade claude-sonnet-5-5 --max-cost 0.25 \
+  "In Notes, create a note titled Groceries with eggs and milk"
+```
+
+```bash
+infinite run -f "why is the build slow?"     # -f: keep the session open for follow-ups
 ```
 
 The terminal view streams each command with `sent ← raw` token counts, under a status bar showing
@@ -172,6 +263,15 @@ Without a model:
 infinite exec 'ax open Calculator
 ax find 7
 ax press #9'
+```
+
+```bash
+infinite exec 'sdef Reminders'               # an app's scripting dictionary, compact
+```
+
+```bash
+infinite exec 'term open py python3 -q
+term send py "sum(range(10)){enter}"'
 ```
 
 ```bash
@@ -241,7 +341,9 @@ dropped from history, so they are paid for once.
 |---|---|---|
 | shell | always | `$ CMD` (persistent bash, quiet env, timeouts, risky-command guard) |
 | fs | always | `read PATH [A:B]`, `grep`, `ls`, `write PATH <<E`, `edit PATH <<E` (diff-lite) |
-| ax | in the app; else `use ax` or first call | `apps open tree find press set focus type key menu` |
+| term | `use term` or first call | `open NAME CMD`, `send NAME TEXT\|<<E`, `read [--until T]`, `close`, `ls` (PTY + VT100 screens, diffs) |
+| app | `use app` or first call | `sdef APP [FILTER]`, `osa <<E`, `jxa <<E`, `shortcuts list\|run`, `clip`, `clip set` |
+| ax | in the app; else `use ax` or first call | `apps open tree find press set focus type key menu` (menu-bar apps too, by name) |
 | web | `use web` or first call | `open snap click fill press text eval back` (`INFINITE_CDP` attaches to your Chrome) |
 | screen | `use screen` or first call | `ocr` (text + coords), `shot` (downscaled image), `click X Y` |
 
@@ -262,23 +364,25 @@ measurements and the decisions behind them: [docs/RESEARCH.md](docs/RESEARCH.md)
 
 ```
 src/infinite/
-  agent.py      loop: macro replay → stream → execute as lines complete → compact
+  agent.py      loop: macro replay → stream → execute as lines complete → compact; cascade, caps, follow-ups
   host.py       JSON-lines host for the app: prepare/prewarm, glance, approvals, ask, stop, targets
   dsl.py        line protocol parser (heredocs, ```sh fences, notes, streaming partials)
   compress.py   ANSI/CR stripping, run collapsing, salient head/tail, JSON outlining, quiet env
   diff.py       outline diffs
   history.py    cache-aware compaction (supersede, trim, fold into progress log)
   ledger.py     JSONL token accounting
-  macros.py     trajectory cache with stable locators and {params}
+  macros.py     trajectory cache: stable locators, induced typed {params}, template matching
+  policy.py     policy.toml: command deny/allow/confirm, off-limits apps, spend limits
   providers/    anthropic, openai-compatible, fake; streaming, abort, prewarm
-  tools/        shell, fs, ax_macos (+ glance), web, screen; registry with lazy toolsets
+  tools/        shell, fs, term (PTY screens), script (sdef/osa/jxa/shortcuts/clip),
+                ax_macos (+ glance), web, screen; registry with lazy toolsets
   mcp.py        MCP stdio server
   tui.py        live terminal UI
   ui/           web dashboard (no build step)
   pricing.py    $/MTok table, INFINITE_PRICE override
   demo.py       scripted session against a generated workspace
   bench.py      local token benchmark
-tests/          50 tests (pytest)
+tests/          72 tests (pytest)
 app/            native macOS app (SwiftPM, AppKit + SwiftUI)
   Sources/Infinite/
     App.swift          menu bar, ⌥Space (tap = bar, hold = voice), lifecycle
@@ -288,9 +392,10 @@ app/            native macOS app (SwiftPM, AppKit + SwiftUI)
     Windows.swift      glass panels, HUD, click-through, capture-excluded target overlay
     Theme.swift        palette, lemniscate glyph, controls
     System.swift       Carbon hotkey, on-device speech, Keychain, permissions
-    SettingsView.swift providers, keys, models, mode, folder, permissions
+    SettingsView.swift providers, keys, models, cascade, spend cap, mode, folder, permissions
   build.sh             builds and ad-hoc-signs Infinite.app
 ```
 
 Developer launch flags for recordings and checks: `--show`, `--run demo`, `--pace 0.08`, `--hud`,
-`--capturable`, `--overlay-test [x,y,w,h,label] [--hold]`, `--settings`.
+`--capturable`, `--overlay-test [x,y,w,h,label] [--hold]`, `--settings`, `--follow "TASK"` (send a
+follow-up when the run finishes).
