@@ -34,6 +34,13 @@ final class KeyDrafts {
     var model: [String: String] = Dictionary(uniqueKeysWithValues: ["anthropic", "openai", "openrouter", "ollama", "lmstudio", "vllm"].map {
         ($0, UserDefaults.standard.string(forKey: "model.\($0)") ?? "")
     })
+    var cascade: [String: String] = Dictionary(uniqueKeysWithValues: ["anthropic", "openai", "openrouter", "ollama", "lmstudio", "vllm"].map {
+        ($0, UserDefaults.standard.string(forKey: "cascade.\($0)") ?? "")
+    })
+    var maxCost: String = {
+        let v = UserDefaults.standard.double(forKey: "maxCost")
+        return v > 0 ? String(format: "%.2f", v) : ""
+    }()
 }
 
 struct SettingsView: View {
@@ -50,6 +57,37 @@ struct SettingsView: View {
                 Text("Models")
             } footer: {
                 Text("Keys are stored in your login Keychain and sent only to the provider you pick. Keys exported in your shell profile are picked up automatically.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section {
+                ForEach(model.providers.filter { $0.id != "demo" }) { p in
+                    LabeledContent(p.label) {
+                        TextField("escalate to", text: Binding(get: { keys.cascade[p.id] ?? "" }, set: { v in
+                            keys.cascade[p.id] = v
+                            UserDefaults.standard.set(v.trimmingCharacters(in: .whitespaces), forKey: "cascade.\(p.id)")
+                        }), prompt: Text(Self.strongHint[p.id] ?? "stronger model (optional)"))
+                        .textFieldStyle(.roundedBorder)
+                        .labelsHidden()
+                        .frame(width: 230)
+                    }
+                }
+                LabeledContent("Spend cap per run") {
+                    HStack(spacing: 4) {
+                        Text("$").foregroundStyle(.secondary)
+                        TextField("cap", text: Binding(get: { keys.maxCost }, set: { v in
+                            keys.maxCost = v
+                            UserDefaults.standard.set(Double(v.trimmingCharacters(in: .whitespaces)) ?? 0, forKey: "maxCost")
+                        }), prompt: Text("none"))
+                        .textFieldStyle(.roundedBorder)
+                        .labelsHidden()
+                        .frame(width: 80)
+                    }
+                }
+            } header: {
+                Text("Efficiency")
+            } footer: {
+                Text("Cascade: runs start on the model above and move to the stronger one only after two stalled steps, keeping their history. The spend cap stops a run before the call that would exceed it. ~/.infinite/policy.toml adds command rules and off-limits apps.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
@@ -94,6 +132,9 @@ struct SettingsView: View {
             model.refreshPermissions()
         }
     }
+
+    static let strongHint: [String: String] = ["anthropic": "claude-sonnet-5-5", "openai": "gpt-5.2",
+                                                "openrouter": "anthropic/claude-sonnet-5-5"]
 
     private func chooseFolder() {
         let p = NSOpenPanel()

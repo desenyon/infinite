@@ -310,6 +310,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: scripting hooks (used for demos and visual checks)
 
+    /// Dev/screenshot hook: once the current run finishes, send `task` as a follow-up turn.
+    private func followUp(_ task: String) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self else { return }
+            if self.model.canFollowUp {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                    self.model.draft = task
+                    self.model.submit()
+                }
+            } else {
+                self.followUp(task)
+            }
+        }
+    }
+
     private func handleLaunchArguments() {
         let args = CommandLine.arguments
         if let i = args.firstIndex(of: "--provider"), i + 1 < args.count { model.provider = args[i + 1] }
@@ -321,6 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.model.draft = task == "demo" ? "" : task
                 if task == "demo" { self?.model.provider = "demo" }
                 self?.model.submit()
+                if let j = args.firstIndex(of: "--follow"), j + 1 < args.count { self?.followUp(args[j + 1]) }
                 if args.contains("--hud") {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self?.panel.hide() }
                 }

@@ -101,7 +101,9 @@ private struct InputBar: View {
         switch model.hostState {
         case .starting: return "Starting the agent…"
         case .failed: return "Agent unavailable — see below"
-        case .ready: return "Type a task — or hold ⌥Space and say it"
+        case .ready:
+            if model.canFollowUp { return "Follow up — it remembers this session" }
+            return "Type a task — or hold ⌥Space and say it"
         }
     }
 }
@@ -316,7 +318,19 @@ private struct RunView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if !model.previous.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(model.previous) { t in PastTurnRow(turn: t) }
+                }
+                .padding(.horizontal, -8)
+                .transition(.opacity)
+            }
             HStack(alignment: .firstTextBaseline, spacing: 10) {
+                if model.turn > 1 {
+                    Image(systemName: "arrowshape.turn.up.right.fill")
+                        .font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.accent)
+                        .help("Follow-up: same session, so everything above is served from the prompt cache")
+                }
                 Text(model.runTask)
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(Theme.text)
@@ -355,12 +369,57 @@ private struct RunView: View {
         .animation(Theme.spring, value: model.approvals)
         .animation(Theme.spring, value: model.question)
         .animation(Theme.spring, value: model.phase)
+        .animation(Theme.spring, value: model.previous)
+    }
+}
+
+private struct PastTurnRow: View {
+    let turn: PastTurn
+    private let open = State(initialValue: false)
+
+    var body: some View {
+        HoverRow(radius: 8, action: { open.wrappedValue.toggle() }) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 9) {
+                    StatusGlyph(status: turn.status)
+                    Text(turn.task).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.dim).lineLimit(1)
+                    Spacer(minLength: 10)
+                    Text("\(turn.calls) \(turn.calls == 1 ? "call" : "calls") · \(Fmt.tok(turn.tokens)) tok")
+                        .font(.system(size: 10.5)).monospacedDigit().foregroundStyle(Theme.faint)
+                    if turn.cachedShare > 0 {
+                        Chip(text: Fmt.pct(turn.cachedShare) + " cached", color: Theme.cached)
+                    }
+                }
+                if !turn.answer.isEmpty {
+                    Text(turn.answer)
+                        .font(.system(size: 12)).foregroundStyle(Theme.faint)
+                        .lineLimit(open.wrappedValue ? nil : 1)
+                        .fixedSize(horizontal: false, vertical: open.wrappedValue)
+                        .textSelection(.enabled)
+                        .padding(.leading, 21)
+                }
+            }
+            .padding(.horizontal, 8).padding(.vertical, 6)
+        }
+        .animation(Theme.spring, value: open.wrappedValue)
     }
 }
 
 private struct RunStatus: View {
     let model: AppModel
     var body: some View {
+        HStack(spacing: 8) {
+            if !model.escalatedTo.isEmpty {
+                Chip(text: Fmt.model(model.escalatedTo), color: Theme.write, icon: "arrow.up.right")
+                    .help("The cheap model stalled; the run moved to \(model.escalatedTo) with its history intact")
+                    .transition(.scale.combined(with: .opacity))
+            }
+            phaseChip
+        }
+        .animation(Theme.spring, value: model.escalatedTo)
+    }
+
+    @ViewBuilder private var phaseChip: some View {
         switch model.phase {
         case .running:
             if model.needsUser {
@@ -377,6 +436,8 @@ private struct RunStatus: View {
             case "done": Chip(text: "Done", color: Theme.ok, icon: "checkmark")
             case "interrupted": Chip(text: "Stopped", color: Theme.dim, icon: "stop.fill")
             case "max_steps": Chip(text: "Step limit", color: Theme.warn)
+            case "limit": Chip(text: "Spend cap", color: Theme.warn, icon: "gauge.with.dots.needle.100percent")
+            case "ask": Chip(text: "Question", color: Theme.warn, icon: "questionmark")
             default: Chip(text: model.status.capitalized, color: Theme.err)
             }
         case .idle:
@@ -418,6 +479,16 @@ private struct StepView: View {
                 if !step.tail.isEmpty {
                     Text(step.tail.replacingOccurrences(of: "[", with: "").replacingOccurrences(of: "]", with: ""))
                         .font(.system(size: 11)).foregroundStyle(Theme.warn.opacity(0.85)).padding(.leading, 10).padding(.vertical, 2)
+                }
+                if !step.escalation.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.up.right.circle.fill").font(.system(size: 11))
+                        Text("Escalated \(step.escalation)").fontWeight(.semibold)
+                        Text("· same history, picks up from here").foregroundStyle(Theme.faint)
+                    }
+                    .font(.system(size: 11.5)).foregroundStyle(Theme.write)
+                    .padding(.leading, 10).padding(.vertical, 3)
+                    .transition(.opacity)
                 }
             }
             .padding(.leading, 8)
@@ -485,6 +556,10 @@ private struct ActionView: View {
                         }
                     }
                     .frame(width: 12)
+                    Image(systemName: ToolKind.icon(action.command))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(Theme.faint)
+                        .frame(width: 14)
                     Text(action.title)
                         .font(Theme.mono(12))
                         .foregroundStyle(action.state == .failed ? Theme.err.opacity(0.95) : Theme.text.opacity(0.9))
@@ -620,6 +695,13 @@ private struct FinalCard: View {
                 if model.kept > 0 { Stat(value: Fmt.tok(model.kept), label: "kept out", color: Theme.cached) }
                 Stat(value: Fmt.cost(model.cost), label: "cost")
                 Spacer()
+                if model.canFollowUp {
+                    HStack(spacing: 4) {
+                        Keycap(text: "⏎"); Text("follow up").foregroundStyle(Theme.faint)
+                    }
+                    .font(.system(size: 11))
+                    .help("Type above: the next task continues this session from the prompt cache")
+                }
                 Button("New task") { model.clearRun() }.buttonStyle(GlassButtonStyle(tint: Theme.dim))
                     .keyboardShortcut("n", modifiers: .command)
             }

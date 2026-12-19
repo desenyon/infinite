@@ -53,6 +53,20 @@ enum Fmt {
         return c < 0.01 ? String(format: "$%.4f", c) : String(format: "$%.3f", c)
     }
 
+    /// "claude-sonnet-5-5" → "sonnet 5.5", "gpt-5.2-mini" stays, "org/model" → "model".
+    static func model(_ m: String) -> String {
+        var s = m.split(separator: "/").last.map(String.init) ?? m
+        if s.hasPrefix("claude-") {
+            s.removeFirst(7)
+            let parts = s.split(separator: "-")
+            if let name = parts.first {
+                let ver = parts.dropFirst().prefix { $0.allSatisfy(\.isNumber) }.joined(separator: ".")
+                return ver.isEmpty ? String(name) : "\(name) \(ver)"
+            }
+        }
+        return s
+    }
+
     static func pct(_ x: Double) -> String { "\(Int((x * 100).rounded()))%" }
 
     /// Savings shares never round up to a misleading 100%.

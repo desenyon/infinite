@@ -21,7 +21,12 @@ SCRIPT = [
     "| 97 | auth: token expired |\n| 31 | s3: slow down |\n\nRoot cause: connection pool exhausted under burst load.\nE\n"
     "$ wc -l report.md",
     "done wrote report.md — 3 error classes; db timeouts dominate (412)",
+    # follow-up turn (same session: everything above is a cache hit)
+    "$ grep -h 'db: connection timeout' logs/*.log | cut -c12-16 | sort | uniq -c | sort -rn | head -3",
+    "done timeouts are flat across 27 minutes (peak 17/min at 09:18, 09:23, 09:27): sustained load "
+    "exhausting the pool, not a single spike",
 ]
+FOLLOW_UP = "Was it one spike or sustained?"
 
 
 def workspace() -> str:

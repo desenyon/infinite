@@ -166,13 +166,16 @@ def _find_app(name: str | None):
     if not name:
         return NSWorkspace.sharedWorkspace().frontmostApplication()
     low = name.lower()
-    apps = _apps()
-    for pred in (lambda a: (a.localizedName() or "").lower() == low,
-                 lambda a: (a.bundleIdentifier() or "").lower() == low,
-                 lambda a: (a.localizedName() or "").lower().startswith(low)):
-        for a in apps:
-            if pred(a):
-                return a
+    # Regular apps first; then menu-bar (accessory) apps, which only match when named explicitly.
+    regular = _apps()
+    accessory = [a for a in NSWorkspace.sharedWorkspace().runningApplications() if a.activationPolicy() == 1]
+    for apps in (regular, accessory):
+        for pred in (lambda a: (a.localizedName() or "").lower() == low,
+                     lambda a: (a.bundleIdentifier() or "").lower() == low,
+                     lambda a: (a.localizedName() or "").lower().startswith(low)):
+            for a in apps:
+                if pred(a):
+                    return a
     raise UsageError(f"no running app {name!r}; try `ax apps` or `ax open {name}`")
 
 

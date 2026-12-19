@@ -27,6 +27,44 @@ struct Usage: Equatable {
 
 // MARK: - Run timeline
 
+/// What kind of tool a command uses, for its icon: the run reads as shell / files / apps / web at a glance.
+enum ToolKind {
+    static func icon(_ command: String) -> String {
+        let c = command.trimmingCharacters(in: .whitespaces)
+        let head = c.split(separator: " ", maxSplits: 2).map(String.init)
+        let w0 = head.first ?? "", w1 = head.count > 1 ? head[1] : ""
+        if c.hasPrefix("$") { return "terminal" }
+        switch w0 {
+        case "read": return "doc.text"
+        case "grep": return "magnifyingglass"
+        case "ls": return "folder"
+        case "write": return "doc.badge.plus"
+        case "edit": return "pencil"
+        case "term": return w1 == "open" ? "rectangle.badge.plus" : "rectangle.dashed.and.paperclip"
+        case "sdef": return "book.closed"
+        case "osa", "jxa": return "applescript"
+        case "shortcuts": return "square.2.layers.3d"
+        case "clip": return "doc.on.clipboard"
+        case "ax": return w1 == "tree" || w1 == "find" || w1 == "read" ? "list.bullet.indent" : "cursorarrow.click.2"
+        case "web": return "globe"
+        case "screen": return w1 == "ocr" ? "text.viewfinder" : "camera.viewfinder"
+        case "use": return "shippingbox"
+        default: return "chevron.right"
+        }
+    }
+}
+
+/// An earlier turn of the current session, collapsed above the live one.
+struct PastTurn: Identifiable, Equatable {
+    let id: Int
+    let task: String
+    let answer: String
+    let status: String
+    let calls: Int
+    let tokens: Int
+    let cachedShare: Double
+}
+
 struct ActionRow: Identifiable, Equatable {
     enum State { case running, ok, failed }
     let id: String
@@ -54,6 +92,8 @@ struct StepRow: Identifiable, Equatable {
     var notes: [String] = []
     var context = 0
     var finished = false
+    var model = ""
+    var escalation = ""  // "haiku → sonnet" when the cascade switched models after this step
     var cutEarly: Bool { stop == "aborted" }
 }
 
@@ -160,6 +200,11 @@ final class AppModel {
     var contextDetail = false
     var firstActionAt: Date?
     var warmMs: Int?
+    // session (follow-ups reuse the agent's history and the provider's prompt cache)
+    var previous: [PastTurn] = []
+    var sessionActive = false
+    var turn = 1
+    var escalatedTo = ""
 
     // view signals
     var scrollTick = 0
@@ -189,6 +234,8 @@ final class AppModel {
     var currentStep: Int { steps.last(where: { !$0.replay })?.id ?? 0 }
     var kept: Int { max(0, keptRaw - keptSent) }
     var keptShare: Double { keptRaw > 0 ? Double(kept) / Double(keptRaw) : 0 }
+    /// Enter now continues the conversation instead of starting over.
+    var canFollowUp: Bool { phase == .finished && sessionActive && hostState == .ready }
 
     var selectedProvider: ProviderInfo? {
         providers.first { $0.id == provider } ?? providers.first { $0.id == defaultProvider }
@@ -239,12 +286,23 @@ final class AppModel {
                 ?? "\(p.label) isn't running on this Mac."
             return
         }
+        let follow = canFollowUp && !task.isEmpty
+        if follow {
+            previous.append(PastTurn(id: turn, task: runTask, answer: answer, status: status,
+                                     calls: steps.filter { !$0.replay }.count, tokens: totals.prompt + totals.output,
+                                     cachedShare: totals.cachedShare))
+            turn += 1
+        } else {
+            previous = []
+            turn = 1
+        }
         reset()
         runTask = task.isEmpty ? "Demo: investigate last night's incident logs" : task
         phase = .running
         startedAt = Date()
         var msg = message("start")
         msg["task"] = task
+        if follow { msg["follow_up"] = true }
         draft = ""
         send(msg)
         onRunStart()
@@ -257,6 +315,11 @@ final class AppModel {
         if pid == "demo", let pace = demoPace { msg["pace"] = pace }
         if pid != "demo", let key = Keychain.get(pid) { msg["api_key"] = key }
         if let m = UserDefaults.standard.string(forKey: "model.\(pid)"), !m.isEmpty { msg["model"] = m }
+        if pid != "demo", let strong = UserDefaults.standard.string(forKey: "cascade.\(pid)"), !strong.isEmpty {
+            msg["cascade"] = strong
+        }
+        let cap = UserDefaults.standard.double(forKey: "maxCost")
+        if cap > 0 { msg["max_cost"] = cap }
         return msg
     }
 
@@ -285,7 +348,11 @@ final class AppModel {
 
     func clearRun() {
         guard !isRunning else { return }
+        if sessionActive { send(["type": "reset"]) }
         reset()
+        previous = []
+        turn = 1
+        sessionActive = false
         phase = .idle
         focusTick += 1
     }
@@ -304,7 +371,7 @@ final class AppModel {
         reply = ""; status = ""; answer = ""; totals = Usage(); cost = nil; keptRaw = 0; keptSent = 0
         savedMacro = ""; replayed = false; startedAt = nil; finishedAt = nil; currentAction = ""
         target = nil; error = nil; expanded = []
-        contextApp = ""; contextTokens = 0; contextDetail = false; firstActionAt = nil
+        contextApp = ""; contextTokens = 0; contextDetail = false; firstActionAt = nil; escalatedTo = ""
     }
 
     private func bump() { scrollTick &+= 1 }
@@ -368,11 +435,21 @@ final class AppModel {
             steps[i].stop = m.str("stop")
             steps[i].tail = m.str("tail")
             steps[i].notes = (m["notes"] as? [String]) ?? []
+            steps[i].model = m.str("model")
             steps[i].finished = true
             totals = Usage(m.obj("totals"))
             cost = m.dbl("cost")
             streaming = ""
             bump()
+        case "escalate":
+            escalatedTo = m.str("to")
+            runModel = m.str("to")
+            if let i = steps.indices.last {
+                steps[i].escalation = "\(Fmt.model(m.str("from"))) → \(Fmt.model(m.str("to")))"
+            }
+            bump()
+        case "session":
+            sessionActive = m.bool("active")
         case "compact":
             if let i = steps.indices.last {
                 steps[i].notes.append("context compacted \(Fmt.tok(m.int("before"))) → \(Fmt.tok(m.int("after"))) tokens")
@@ -406,6 +483,7 @@ final class AppModel {
             if m["cost"] != nil { cost = m.dbl("cost") }
             finish()
         case "idle":
+            sessionActive = m.bool("session")
             if phase == .running { finish() }
             send(["type": "runs", "n": 8])
         case "runs":
