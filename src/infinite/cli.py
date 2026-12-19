@@ -53,9 +53,13 @@ def _registry(args, interactive: bool, hooks: _Hooks | None = None) -> Registry:
 
     from .policy import Policy
 
-    policy = Policy.load(_state_dir(args))
+    def review(cmd, reason):
+        return interactive and sys.stdin.isatty() and hooks.prompt(
+            f"Review {reason}\n{cmd}\nAllow once? [y/N] ").strip().lower() in ("y", "yes")
+
+    policy = Policy.effective(_state_dir(args))
     reg = Registry(default_toolsets(), Context(result_budget=getattr(args, "result_budget", 1200), approve=approve,
-                                               policy=policy))
+                                               policy=policy, review=review))
     for name in filter(None, (getattr(args, "toolsets", "") or "").split(",")):
         res = reg.load([name.strip()])
         if not res.ok:

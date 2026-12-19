@@ -226,7 +226,7 @@ class Host:
         return [t.strip() for t in raw.split(",") if t.strip()]
 
     def _registry(self, msg: dict, cwd: str) -> Registry:
-        policy = Policy.load(self.state)
+        policy = Policy.effective(self.state)
         yolo = bool(msg.get("yolo"))
 
         def approve(cmd: str) -> bool:
@@ -236,7 +236,8 @@ class Host:
             return self._approve(cmd, "policy" if v else "risky")
 
         ctx = Context(cwd=cwd, result_budget=int(msg.get("result_budget", 1200)), approve=approve,
-                      on_event=lambda event, data: self.send(event, **data), policy=policy)
+                      on_event=lambda event, data: self.send(event, **data), policy=policy,
+                      review=self._approve, confirm=msg.get("mode") == "confirm")
         reg = Registry(default_toolsets(), ctx)
         for ts in self._toolsets(msg):
             reg.load([ts])  # unavailable toolsets just stay lazy
@@ -327,8 +328,7 @@ class Host:
         hit = self._take_prepared(msg, cwd)
         reg, g = hit if hit else (self._registry(msg, cwd), None)
         context = self._context(reg, g, task, msg, name, hit is not None)
-        if msg.get("mode") == "confirm":
-            self._supervise(reg)
+        reg.ctx.confirm = msg.get("mode") == "confirm"
 
         policy = reg.ctx.policy
         cap = lambda a, b: b if a is None else a if b is None else min(a, b)
@@ -399,18 +399,6 @@ class Host:
             reg.close()
         if self.agent:
             self.agent.session = None
-
-    def _supervise(self, reg: Registry):
-        """Confirm mode: every command that changes something waits for the user."""
-        inner = reg.execute
-
-        def execute(a):
-            hit = reg.resolve(a) if a.name != "use" else None
-            if hit and not hit[1].observe and not self._approve(a.raw, "confirm"):
-                return Result("denied by user; choose another approach or `ask`", ok=False)
-            return inner(a)
-
-        reg.execute = execute  # type: ignore[method-assign]
 
     # ------------------------------------------------------------ history
     def runs(self, n: int = 12) -> list[dict]:

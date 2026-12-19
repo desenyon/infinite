@@ -47,7 +47,7 @@ def ui_bench() -> dict:
     try:
         from .tools import Context
         from .tools.ax_macos import _check, snapshot
-        from .tools.screen import _capture, _dims, display_points, ocr
+        from .tools.screen import capture, display_points, ocr
 
         w, h = display_points()
         res["screenshot_anthropic"] = tokens.image_tokens(int(w * 2), int(h * 2), "anthropic")
@@ -59,8 +59,8 @@ def ui_bench() -> dict:
         else:
             res["ax_error"] = _check()
         try:
-            path = _capture(None)
-            items = ocr(path)
+            with capture(None) as path:
+                items = ocr(path)
             res["ocr_tokens"] = tokens.count("\n".join(f"{int(x*w)},{int(y*h)} {t}" for x, y, _, _, t in items))
         except Exception as e:
             res["ocr_error"] = str(e)[:120]

@@ -108,10 +108,14 @@ def induce(task: str, steps: list[str]) -> tuple[str, list[str], dict[str, str]]
 
 def template_regex(template: str, kinds: dict[str, str]) -> re.Pattern:
     safe = {k: v for k, _, v in KINDS}
+    seen = set()
     parts, last = [], 0
     for m in PARAM_RE.finditer(template):
         parts.append(r"\s+".join(re.escape(w) for w in template[last:m.start()].split(" ")))
-        parts.append(f"(?P<{m.group(1)}>{safe.get(kinds.get(m.group(1), ''), r'[\w./~-]+')})")
+        name = m.group(1)
+        pattern = safe.get(kinds.get(name, ""), r"[\w./~-]+")
+        parts.append(f"(?P={name})" if name in seen else f"(?P<{name}>{pattern})")
+        seen.add(name)
         last = m.end()
     parts.append(r"\s+".join(re.escape(w) for w in template[last:].split(" ")))
     return re.compile(r"\s*" + "".join(parts).strip() + r"\s*[.!?]*\s*", re.I)

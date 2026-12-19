@@ -65,7 +65,13 @@ def call(reg: Registry, commands: str) -> dict:
 
 def serve():
     yolo = os.environ.get("INFINITE_YOLO") == "1"
-    reg = Registry(default_toolsets(), Context(approve=(lambda _: True) if yolo else None))
+    from .policy import Policy
+
+    policy = Policy.effective(".infinite")
+    def approve(cmd):
+        return yolo and not (policy and policy.verdict(cmd))
+
+    reg = Registry(default_toolsets(), Context(approve=approve, policy=policy))
     for name in filter(None, os.environ.get("INFINITE_TOOLSETS", "").split(",")):
         reg.load([name.strip()])
     try:

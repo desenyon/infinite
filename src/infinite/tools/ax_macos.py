@@ -598,8 +598,12 @@ def _key(a: Action, ctx: Context) -> Result:
     if not a.args:
         raise UsageError()
     app = a.args[1] if len(a.args) > 1 else None
+    target = _find_app(app)
+    ctx.app_guard(target.localizedName())
     _activate(app)
     for combo in a.args[0].split(","):
+        if target.processIdentifier() != _find_app(None).processIdentifier():
+            return Result("focus changed", ok=False)
         _osa(keystroke_script(combo.strip()))
     front = app or _find_app(None).localizedName()
     return Result(f"sent {a.args[0]}{_after(ctx, front)}")
@@ -608,6 +612,7 @@ def _key(a: Action, ctx: Context) -> Result:
 def _type(a: Action, ctx: Context) -> Result:
     if not a.args:
         raise UsageError()
+    ctx.app_guard(_find_app(None).localizedName())
     text = a.argstr if len(a.args) > 1 else a.args[0]
     esc = text.replace("\\", "\\\\").replace('"', '\\"')
     _osa(f'tell application "System Events" to keystroke "{esc}"')
@@ -620,6 +625,7 @@ def _menu(a: Action, ctx: Context) -> Result:
     if len(a.args) < 2:
         raise UsageError()
     app = _find_app(a.args[0])
+    ctx.app_guard(app.localizedName())
     path = [p.strip() for p in a.args[1].split(">")]
     el = _get(_app_el(app), "AXMenuBar")
     for depth, title in enumerate(path):
@@ -653,6 +659,7 @@ def _apps_cmd(a: Action, ctx: Context) -> Result:
 def _open(a: Action, ctx: Context) -> Result:
     if not a.args:
         raise UsageError()
+    ctx.app_guard(a.argstr)
     subprocess.run(["open", "-a", a.argstr], check=True, capture_output=True, timeout=30)
     for _ in range(20):
         time.sleep(0.25)

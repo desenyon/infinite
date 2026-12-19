@@ -6,6 +6,8 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
+from contextlib import contextmanager
 
 from .. import tokens
 from ..dsl import Action
@@ -28,8 +30,14 @@ def display_points() -> tuple[float, float]:
         return 1440.0, 900.0
 
 
-def _capture(region: str | None) -> str:
-    path = os.path.join(tempfile.mkdtemp(prefix="infinite-scr-"), "s.png")
+@contextmanager
+def capture(region):
+    with tempfile.TemporaryDirectory(prefix="infinite-scr-") as root:
+        yield _capture(region, root)
+
+
+def _capture(region: str | None, root: str) -> str:
+    path = os.path.join(root, "s.png")
     cmd = ["screencapture", "-x", "-t", "png"]
     if region:
         cmd += ["-R", region]
@@ -65,12 +73,12 @@ def _opt(args: list[str], name: str, default=None):
 def _shot(a: Action, ctx: Context) -> Result:
     region = _opt(a.args, "--region")
     max_px = int(_opt(a.args, "--max", "1280"))
-    path = _capture(region)
-    subprocess.run(["sips", "-Z", str(max_px), path], capture_output=True)
-    w, h = _dims(path)
+    with capture(region) as path:
+        subprocess.run(["sips", "-Z", str(max_px), path], capture_output=True, check=True)
+        w, h = _dims(path)
+        with open(path, "rb") as f:
+            data = base64.b64encode(f.read()).decode()
     _, _, pw, ph = _region_points(region)
-    with open(path, "rb") as f:
-        data = base64.b64encode(f.read()).decode()
     k = pw / w
     ctx.state["screen_scale"] = k
     tok = tokens.image_tokens(w, h)
@@ -110,13 +118,17 @@ def _ocr(a: Action, ctx: Context) -> Result:
     except ImportError:
         return Result("OCR needs extras: uv pip install 'infinite[macos]'", ok=False)
     region = _opt(a.args, "--region")
-    path = _capture(region)
+    return ocr_region(ctx, region)
+
+
+def ocr_region(ctx, region):
     rx, ry, pw, ph = _region_points(region)
-    items = ocr(path)
+    with capture(region) as path:
+        items = ocr(path)
+        w, h = _dims(path)
     items.sort(key=lambda t: (round(t[1] * 60), t[0]))  # rows, then left-to-right
     rows = [f"{int(rx + cx * pw)},{int(ry + cy * ph)} {text}" for cx, cy, _, _, text in items]
     text = "\n".join(rows) or "(no text)"
-    w, h = _dims(path)
     raw = tokens.image_tokens(w, h)
     text, _ = ctx.fit(text, max(ctx.result_budget, 1800))
     return Result("x,y(points) text\n" + text, observe=True, stale_key="screen", raw_tokens=raw)
@@ -138,18 +150,76 @@ def click(x: float, y: float, button: str = "left", count: int = 1):
             Quartz.CGEventPost(Quartz.kCGHIDEventTap, ev)
 
 
+def front_window():
+    import Quartz as Q
+    from AppKit import NSWorkspace
+
+    app = NSWorkspace.sharedWorkspace().frontmostApplication()
+    pid = app.processIdentifier()
+    windows = Q.CGWindowListCopyWindowInfo(Q.kCGWindowListOptionOnScreenOnly, Q.kCGNullWindowID)
+    for window in windows:
+        if window["kCGWindowOwnerPID"] == pid and window["kCGWindowLayer"] == 0:
+            b = window["kCGWindowBounds"]
+            return app.localizedName(), pid, window["kCGWindowNumber"], tuple(
+                int(b[k]) for k in ("X", "Y", "Width", "Height"))
+    raise UsageError("no identifiable foreground window")
+
+
+def inspect_target(ctx, name, label):
+    from . import ax_macos, script
+
+    if ax_macos._check():
+        raise UsageError("need Accessibility to rule out a structured target")
+    text, _ = ax_macos.snapshot(ctx, name, match=label.lower(), max_nodes=10)
+    if len(text.splitlines()) > 1:
+        return text
+    path = script.app_path(name)
+    dictionary = script.sdef_path(path) if path else None
+    if dictionary and label.casefold() in script.outline(dictionary).casefold():
+        return f"inspect sdef for {name}"
+    return None
+
+
+def _fallback(a: Action, ctx: Context) -> Result:
+    if len(a.args) != 1 or not a.args[0].strip() or not ctx.review:
+        raise UsageError("requires one target description and an interactive reviewer")
+    label = a.args[0].strip()
+    window = front_window()
+    ctx.app_guard(window[0])
+    found = inspect_target(ctx, window[0], label)
+    if found:
+        return Result("Use structured target instead: " + found, ok=False)
+    region = ",".join(map(str, window[3]))
+    observed = ocr_region(ctx, region)
+    if front_window() != window:
+        return Result("window changed", ok=False)
+    ctx.state["pointer"] = (window, label, time.monotonic() + 20)
+    return Result(f"{window[0]} · no exposed match for {label}. Review required for one click.\n"
+                  + observed.text, observe=True, replay="")
+
+
 def _click(a: Action, ctx: Context) -> Result:
-    if len(a.args) < 2:
-        raise UsageError()
-    x, y = float(a.args[0]), float(a.args[1])
-    if "--px" in a.args:
-        k = ctx.state.get("screen_scale", 1.0)
-        x, y = x * k, y * k
-    button = "right" if "--right" in a.args else "left"
-    count = 2 if "--double" in a.args else 1
-    ctx.signal("target", kind="point", verb="click", x=x, y=y, w=0.0, h=0.0, label=f"{int(x)},{int(y)}")
-    click(x, y, button, count)
-    return Result(f"clicked {int(x)},{int(y)}")
+    permit = ctx.state.pop("pointer", None)
+    if not permit:
+        return Result("No pointer access. Use objects, scripting, web or AX first. "
+                      "Only for inaccessible controls: screen fallback TARGET", ok=False)
+    window, label, expiry = permit
+    if len(a.args) != 2:
+        raise UsageError("single left click in global points only")
+    x, y = map(float, a.args)
+    left, top, w, h = window[3]
+    if not (left <= x < left + w and top <= y < top + h):
+        raise UsageError("outside inspected window")
+    ctx.app_guard(window[0])
+    if time.monotonic() > expiry or front_window() != window:
+        raise UsageError("stale target")
+    ctx.require_review(f"{window[0]} · {label}\nNo matching AX or scripting target. "
+                       f"Move pointer and click once at {x:g}, {y:g}?", "pointer")
+    if time.monotonic() > expiry or front_window() != window or inspect_target(ctx, window[0], label):
+        raise UsageError("target changed or structured action available")
+    ctx.signal("target", kind="point", verb="click", x=x, y=y, w=0.0, h=0.0, label=label)
+    click(x, y, "left", 1)
+    return Result(f"clicked {x:g},{y:g} · verify effect", replay="")
 
 
 def toolset() -> Toolset:
@@ -160,7 +230,8 @@ def toolset() -> Toolset:
         tools=[
             Tool("screen ocr", "screen ocr [--region x,y,w,h]", "on-screen text with point coords (~10x cheaper than an image)", _ocr, observe=True),
             Tool("screen shot", "screen shot [--max PX] [--region x,y,w,h]", "screenshot image (only old one is dropped)", _shot, observe=True),
-            Tool("screen click", "screen click X Y [--px] [--double] [--right]", "click in points (--px: last screenshot pixels)", _click),
+            Tool("screen fallback", "screen fallback TARGET", "inspect inaccessible foreground control", _fallback, observe=True),
+            Tool("screen click", "screen click X Y", "one reviewed fallback in global points", _click),
         ],
         doc="Use only when ax/web cannot see the target (canvas, games, remote desktops). Prefer ocr over shot; crop with --region.",
     )

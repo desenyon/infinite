@@ -100,7 +100,8 @@ class Agent:
         self.emit = on_event or (lambda kind, data: None)
         self.ask_user = ask_user
         self.cache_ttl = cache_ttl
-        self.cancel = threading.Event()  # set from any thread to stop at the next safe point
+        self.cancel = threading.Event()
+        self.registry.ctx.cancelled = self.cancel.is_set  # set from any thread to stop at the next safe point
 
     # -------------------------------------------------------------- replay
     def replay(self, macro: Macro, values: dict | None = None) -> tuple[bool, list[str], str]:
@@ -108,6 +109,8 @@ class Agent:
         done: list[str] = []
         parsed = dsl.parse("\n".join(macro.render(values)), self.registry.commands())
         for i, a in enumerate(parsed.actions, 1):
+            if self.cancel.is_set() or a.partial or a.name == "screen":
+                return False, done, "replay cannot use the screen, partial commands or cancelled work"
             if a.name in ("done", "ask"):
                 continue
             self.emit("action", {"index": i, "command": a.raw})

@@ -80,6 +80,13 @@ class Context:
     approve: Callable[[str], bool] | None = None  # asked for risky commands; None = deny
     on_event: Callable[[str, dict], None] | None = None  # UI side-channel (e.g. on-screen targets)
     policy: "Policy | None" = None
+    review: Callable[[str, str], bool] | None = None  # interactive only, never bypassed by Auto
+    confirm: bool = False
+    cancelled: Callable[[], bool] = lambda: False
+
+    def require_review(self, text: str, reason: str):
+        if not self.review or not self.review(text, reason) or self.cancelled():
+            raise UsageError(f"{reason} requires explicit approval")
 
     def signal(self, event: str, **data) -> None:
         """Tell a UI what a tool is touching. Never affects the result the model sees."""
@@ -168,12 +175,24 @@ class Registry:
         return Result("\n".join(out), observe=True, replay="")
 
     def execute(self, action: Action) -> Result:
+        if action.partial or self.ctx.cancelled():
+            return Result("partial or cancelled action", ok=False)
         if action.name == "use":
             return self.load(action.args)
         hit = self.resolve(action)
         if not hit:
             return Result(f"unknown command {action.name!r}", ok=False)
         ts, tool, sub = hit
+        ctx = self.ctx
+        if tool.name != "screen click":
+            ctx.state.pop("pointer", None)
+        verdict = ctx.policy.verdict(action.raw) if ctx.policy else None
+        if verdict and verdict[0] == "deny":
+            return Result("denied by policy", ok=False)
+        if ts.name in {"shell", "term", "app"} and re.search(
+                r"\b(pyautogui|cliclick|CGEventPost|CGEventCreateMouseEvent|MouseClick|pynput)\b"
+                r"|System Events[^\n]*\b(click|keystroke|key code)\b", action.raw, re.I):
+            return Result("desktop input must go through reviewed native tools", ok=False)
         prefix = ""
         if ts.name not in self.loaded:
             loaded = self.load([ts.name])
@@ -181,7 +200,18 @@ class Registry:
                 return loaded
             prefix = loaded.text + "\n---\n"
         try:
-            res = tool.fn(sub, self.ctx)
+            focused = tool.name in {"ax type", "ax key", "ax focus", "ax open"}
+            if tool.name != "screen click":
+                if focused:
+                    ctx.require_review(action.raw, "foreground")
+                elif verdict and verdict[0] == "confirm" and ts.name not in {"shell", "term"}:
+                    ctx.require_review(action.raw, "policy")
+                elif ctx.confirm and not tool.observe:
+                    ctx.require_review(action.raw, "confirm")
+            if ctx.cancelled():
+                return Result("cancelled", ok=False)
+            ctx.signal("route", route=ts.name, operation=tool.name, foreground=focused or tool.name == "screen click")
+            res = tool.fn(sub, ctx)
         except UsageError as e:
             res = Result(f"usage: {tool.usage}" + (f" ({e})" if str(e) else ""), ok=False)
         except Exception as e:  # tools must never crash the loop

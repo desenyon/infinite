@@ -55,6 +55,25 @@ class Policy:
         with open(path, "rb") as f:
             return cls.from_dict(tomllib.load(f), path)
 
+    @classmethod
+    def effective(cls, state_dir: str) -> "Policy | None":
+        home = os.path.abspath(os.path.expanduser(os.environ.get("INFINITE_HOME") or "~/.infinite"))
+        base = cls.load(home)
+        if os.path.abspath(state_dir) == home or os.environ.get("INFINITE_POLICY"):
+            return base
+        local = cls.load(state_dir)
+        if not local:
+            return base
+        base = base or cls()
+        # Project rules can add restrictions, never grant exceptions.
+        base.deny += local.deny
+        base.confirm += local.confirm
+        base.apps |= local.apps
+        for key in ("max_cost", "max_steps", "max_tokens"):
+            choices = [getattr(p, key) for p in (base, local) if getattr(p, key) is not None]
+            setattr(base, key, min(choices, default=None))
+        return base
+
     def verdict(self, text: str) -> tuple[str, str] | None:
         """('deny'|'allow'|'confirm', rule) for the first matching rule, else None."""
         for kind, rules in (("deny", self.deny), ("allow", self.allow), ("confirm", self.confirm)):
