@@ -27,7 +27,7 @@ NATURAL_STOPS = (None, "end_turn", "stop", "stop_sequence", "aborted", "eos")
 
 @dataclass
 class RunResult:
-    status: str  # done | ask | max_steps | error
+    status: str  # done | ask | max_steps | limit | interrupted | error
     answer: str
     steps: int
     usage: Usage
@@ -35,6 +35,36 @@ class RunResult:
     replayed: bool = False
     trajectory: list[str] = field(default_factory=list)
     cost: float | None = None
+    escalated: bool = False
+    model: str = ""
+
+
+@dataclass
+class Limits:
+    """Hard per-run caps. A run that reaches one stops with status "limit" before the next call."""
+    max_cost: float | None = None  # USD; needs a priced model (or INFINITE_PRICE)
+    max_tokens: int | None = None  # prompt + output, for unpriced/local models
+
+    def hit(self, ledger: Ledger) -> str | None:
+        c = ledger.cost()
+        if self.max_cost is not None and c is not None and c >= self.max_cost:
+            return f"cost cap ${self.max_cost:.2f} reached (${c:.4f})"
+        used = ledger.usage.prompt + ledger.usage.output
+        if self.max_tokens is not None and used >= self.max_tokens:
+            return f"token cap {self.max_tokens:,} reached ({used:,})"
+        return None
+
+
+@dataclass
+class Cascade:
+    """Start on a cheap model; hand the same history to a strong one when the cheap one stalls.
+
+    Stalling = `after` consecutive steps with a failed command or no parsable commands. Most tasks
+    never stall, so they cost cheap-model prices; the hard ones pay strong-model prices only from the
+    point they got hard, and the strong model inherits everything the cheap one learned."""
+    strong: Provider
+    after: int = 2
+    on_ask: bool = False  # escalate instead of asking the user (unattended runs)
 
 
 @dataclass
@@ -53,8 +83,14 @@ class Agent:
     def __init__(self, provider: Provider, registry: Registry, *, budget: int = 24_000,
                  max_steps: int = 40, max_output: int = 1024, macros: MacroStore | None = None,
                  state_dir: str = ".infinite", on_event: Event | None = None,
-                 ask_user: Callable[[str], str] | None = None, cache_ttl: str = "5m"):
+                 ask_user: Callable[[str], str] | None = None, cache_ttl: str = "5m",
+                 cascade: Cascade | None = None, limits: Limits | None = None):
         self.provider = provider
+        self.base_provider = provider
+        self.cascade = cascade
+        self.limits = limits or Limits()
+        self.session: tuple[str, History] | None = None  # (system, history) kept for follow-ups
+        self.turns = 0
         self.registry = registry
         self.budget = budget
         self.max_steps = max_steps
@@ -176,17 +212,44 @@ class Agent:
         return StepOutcome(comp, executed, parsed.notes, blocks, final, "\n".join(tail),
                            time.monotonic() - t0, first_token)
 
-    # -------------------------------------------------------------- main loop
-    def run(self, task: str, use_macros: bool = True, context: str = "") -> RunResult:
-        model = self.provider.model
-        ledger = Ledger(os.path.join(self.state_dir, "runs"), task, self.provider.name, model,
-                        budget=self.budget, cost_fn=lambda u: pricing.cost(model, u, self.cache_ttl))
-        history = History(prompts.task_message(task, self.registry.ctx.cwd, context), self.budget,
-                          image_provider="anthropic" if self.provider.name == "anthropic" else "openai")
-        trajectory: list[str] = []
-        self.emit("start", {"task": task, "provider": self.provider.name, "model": model,
-                            "run": ledger.id, "budget": self.budget})
+    # -------------------------------------------------------------- cascade
+    def _escalate(self, ledger: Ledger, reason: str) -> bool:
+        if not self.cascade or self.provider is self.cascade.strong:
+            return False
+        old = self.provider
+        self.provider = self.cascade.strong
+        ledger.event("escalate", reason=reason, model_from=old.model, model_to=self.provider.model)
+        self.emit("escalate", {"from": old.model, "to": self.provider.model, "reason": reason})
+        return True
 
+    # -------------------------------------------------------------- main loop
+    def run(self, task: str, use_macros: bool = True, context: str = "", follow_up: bool = False) -> RunResult:
+        """Run a task. With follow_up=True (after a previous run), the task continues the same
+        conversation: same system prompt, same history, so the provider's prompt cache still covers
+        everything before it, and the model keeps every observation it already paid for."""
+        cont = follow_up and self.session is not None
+        if not cont:
+            self.provider = self.base_provider
+        ledger = Ledger(os.path.join(self.state_dir, "runs"), task, self.provider.name, self.provider.model,
+                        budget=self.budget,
+                        cost_fn=lambda u: pricing.cost(self.provider.model, u, self.cache_ttl))
+        if cont:
+            system, history = self.session
+            history.add_user(prompts.follow_up(task, context))
+            ledger.event("follow_up", turn=self.turns + 1)
+        else:
+            system, history = None, History(prompts.task_message(task, self.registry.ctx.cwd, context), self.budget,
+                                            image_provider="anthropic" if self.provider.name == "anthropic" else "openai")
+            self.turns = 0
+        self.turns += 1
+        trajectory: list[str] = []
+        escalated = False
+        self.emit("start", {"task": task, "provider": self.provider.name, "model": self.provider.model,
+                            "run": ledger.id, "budget": self.budget, "follow_up": cont, "turn": self.turns,
+                            "cascade": self.cascade.strong.model if self.cascade else None})
+
+        # Follow-ups lean on the conversation ("now do the same for X"), so they never replay or teach macros.
+        use_macros = use_macros and not cont
         if use_macros and self.macros:
             hit = self.macros.match(task)
             macro, values = hit if hit else (None, {})
@@ -209,19 +272,25 @@ class Agent:
                                       [f"✗ (cached replay stopped here) {note}", "Continue from this state."])
                 trajectory.extend(done)
 
-        system = prompts.system(self.registry.prompt_docs())
+        system = system or prompts.system(self.registry.prompt_docs())
+        self.session = (system, history)
         commands = self.registry.commands()
         status, answer = "max_steps", ""
+        stalls = 0
         try:
             for n in range(1, self.max_steps + 1):
                 if self.cancel.is_set():
                     raise KeyboardInterrupt
+                why = self.limits.hit(ledger)
+                if why:
+                    status, answer = "limit", why
+                    break
                 ctx_est = history.estimate()
                 self.emit("step", {"n": n, "context": ctx_est, "budget": self.budget})
                 out = self._step(system, history, commands, ledger, trajectory)
                 ledger.step(out.comp.usage, out.latency, [a.raw for a in out.actions], ctx_est,
                             first_token=out.first_token, stop=out.comp.stop, tail=out.tail)
-                self.emit("step_end", {"n": n, "usage": out.comp.usage, "latency": out.latency,
+                self.emit("step_end", {"n": n, "usage": out.comp.usage, "latency": out.latency, "model": self.provider.model,
                                        "first_token": out.first_token, "stop": out.comp.stop,
                                        "notes": out.notes, "totals": ledger.usage, "cost": ledger.cost(),
                                        "tail": out.tail,
@@ -231,8 +300,17 @@ class Agent:
                 if out.final:
                     stored = (stored + "\n" if stored else "") + f"{out.final[0]} {out.final[1]}".rstrip()
                 history.add_assistant(stored or out.comp.text.strip()[:300] or "(empty)")
+                stalled = (not out.actions and not out.final) or any(not b.ok for b in out.blocks)
+                stalls = stalls + 1 if stalled else 0
+                if self.cascade and stalls >= self.cascade.after and self._escalate(ledger, f"{stalls} stalled steps"):
+                    escalated, stalls = True, 0
                 if not out.actions and not out.final:
                     history.add_user("No commands parsed. Reply with commands only, e.g. `$ ls` or `done <result>`.")
+                    continue
+                if out.final and out.final[0] == "ask" and self.cascade and self.cascade.on_ask and \
+                        self._escalate(ledger, "asked instead of acting"):
+                    escalated = True
+                    history.add_results(out.blocks, "[no user available: decide yourself and continue]")
                     continue
                 if out.final and out.final[0] == "ask" and self.ask_user:
                     self.emit("ask", {"question": out.final[1]})
@@ -260,6 +338,7 @@ class Agent:
             m = self.macros.learn(task, trajectory)
             self.emit("macro_saved", {"name": m.name, "steps": len(m.steps)})
         self.emit("finish", {"status": status, "answer": answer, "summary": ledger.summary(), "run": ledger.id,
-                             "usage": ledger.usage, "cost": ledger.cost(), "steps": ledger.steps})
+                             "usage": ledger.usage, "cost": ledger.cost(), "steps": ledger.steps,
+                             "escalated": escalated, "model": self.provider.model, "turn": self.turns})
         return RunResult(status, answer, ledger.steps, ledger.usage, ledger.id, trajectory=trajectory,
-                         cost=ledger.cost())
+                         cost=ledger.cost(), escalated=escalated, model=self.provider.model)

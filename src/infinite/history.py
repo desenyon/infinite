@@ -78,7 +78,11 @@ class History:
             self._cap_images()
 
     def add_user(self, text: str):
-        self.turns.append(Turn("user", tail=text))
+        last = self.turns[-1] if self.turns else None
+        if last and last.role == "user":  # keep roles alternating (a run can end on its results)
+            last.tail = (last.tail + "\n" if last.tail else "") + text
+        else:
+            self.turns.append(Turn("user", tail=text))
 
     def seed_progress(self, lines: list[str]):
         self.progress.extend(lines)

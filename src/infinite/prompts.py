@@ -18,3 +18,9 @@ def system(docs: str) -> str:
 def task_message(task: str, cwd: str, context: str = "") -> str:
     env = f"{platform.system()} {platform.release()} · {platform.machine()} · cwd {cwd} · {time.strftime('%Y-%m-%d')}"
     return f"Task: {task}\nEnv: {env}" + (f"\n{context}" if context else "")
+
+
+def follow_up(task: str, context: str = "") -> str:
+    """A new task in a finished conversation. Kept short: it is the only uncached part of the request."""
+    ctx = f"\n{context}" if context else ""
+    return f"[new task, same session: earlier results still hold]{ctx}\n{task}"

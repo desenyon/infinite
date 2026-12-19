@@ -28,8 +28,9 @@ import threading
 import time
 
 from . import __version__, prompts, tokens
-from .agent import Agent
+from .agent import Agent, Cascade, Limits
 from .macros import MacroStore
+from .policy import Policy
 from .tools import Context, Registry, Result, default_toolsets
 
 
@@ -62,6 +63,7 @@ class Host:
         self.warmed: dict[tuple, float] = {}
         self.prepared: dict | None = None  # registry + glance built while the user types
         self.prep_lock = threading.Lock()
+        self.session_reg: Registry | None = None  # kept alive between turns for follow-ups
 
     # ------------------------------------------------------------ io
     def send(self, kind: str, /, **data):
@@ -193,9 +195,17 @@ class Host:
         return [t.strip() for t in raw.split(",") if t.strip()]
 
     def _registry(self, msg: dict, cwd: str) -> Registry:
-        ctx = Context(cwd=cwd, result_budget=int(msg.get("result_budget", 1200)),
-                      approve=(lambda c: True) if msg.get("yolo") else (lambda c: self._approve(c, "risky")),
-                      on_event=lambda event, data: self.send(event, **data))
+        policy = Policy.load(self.state)
+        yolo = bool(msg.get("yolo"))
+
+        def approve(cmd: str) -> bool:
+            v = policy.verdict(cmd) if policy else None
+            if yolo and not (v and v[0] == "confirm"):  # policy confirmations hold even in yolo mode
+                return True
+            return self._approve(cmd, "policy" if v else "risky")
+
+        ctx = Context(cwd=cwd, result_budget=int(msg.get("result_budget", 1200)), approve=approve,
+                      on_event=lambda event, data: self.send(event, **data), policy=policy)
         reg = Registry(default_toolsets(), ctx)
         for ts in self._toolsets(msg):
             reg.load([ts])  # unavailable toolsets just stay lazy
@@ -261,6 +271,8 @@ class Host:
         if self.busy:
             self.send("error", message="a task is already running")
             return
+        if msg.get("follow_up") and self.agent and self.agent.session:
+            return self._follow_up(msg)
         from . import demo
 
         name = msg.get("provider") or "anthropic"
@@ -268,6 +280,7 @@ class Host:
         cwd = os.path.abspath(os.path.expanduser(msg.get("cwd") or "~"))
         try:
             provider = self._provider(msg)
+            strong = self._provider({**msg, "model": msg["cascade"]}) if msg.get("cascade") and name != "demo" else None
         except ValueError as e:
             self.send("error", message=str(e), provider=name)
             return
@@ -277,45 +290,84 @@ class Host:
         if not task:
             self.send("error", message="empty task")
             return
+        self.end_session()
 
         self.answer = [threading.Event(), ""]
         hit = self._take_prepared(msg, cwd)
         reg, g = hit if hit else (self._registry(msg, cwd), None)
-        pid = int(msg.get("context_pid") or 0)
-        if hit is None and pid and name != "demo":
-            g = self._glance(reg, pid)
-        context = ""
-        if g:
-            from .tools import ax_macos
-
-            deep = ax_macos.wants_detail(task, g["app"]) and g["detail"]
-            if not deep:
-                ax_macos.forget(reg.ctx, g["app"])
-            context = g["header"] + ("\n" + g["detail"] if deep else "")
-            self.send("context", app=g["app"], detail=bool(deep), tokens=tokens.count(context),
-                      prepared=hit is not None)
+        context = self._context(reg, g, task, msg, name, hit is not None)
         if msg.get("mode") == "confirm":
             self._supervise(reg)
 
+        policy = reg.ctx.policy
+        cap = lambda a, b: b if a is None else a if b is None else min(a, b)
+        limits = Limits(max_cost=cap(_num(msg.get("max_cost")), policy.max_cost if policy else None),
+                        max_tokens=cap(_num(msg.get("max_tokens"), int), policy.max_tokens if policy else None))
+        max_steps = int(cap(_num(msg.get("max_steps"), int) or 40, policy.max_steps if policy else None))
         self.agent = Agent(provider, reg, budget=int(msg.get("budget", 24_000)),
-                           max_steps=int(msg.get("max_steps", 40)), max_output=int(msg.get("max_output", 1024)),
+                           max_steps=max_steps, max_output=int(msg.get("max_output", 1024)),
                            macros=MacroStore(os.path.join(self.state, "macros")), state_dir=self.state,
                            on_event=lambda kind, data: self.send(kind, **data),
-                           ask_user=self._ask, cache_ttl=msg.get("cache_ttl", "5m"))
+                           ask_user=self._ask, cache_ttl=msg.get("cache_ttl", "5m"),
+                           cascade=Cascade(strong, after=int(msg.get("escalate_after", 2))) if strong else None,
+                           limits=limits)
+        self.session_reg = reg
+        self._launch(task, context, use_macros=name != "demo" and not msg.get("no_macros"))
+
+    def _context(self, reg: Registry, g: dict | None, task: str, msg: dict, name: str, prepared: bool) -> str:
+        pid = int(msg.get("context_pid") or 0)
+        if g is None and pid and name != "demo":
+            g = self._glance(reg, pid)
+        if not g:
+            return ""
+        from .tools import ax_macos
+
+        deep = ax_macos.wants_detail(task, g["app"]) and g["detail"]
+        if not deep:
+            ax_macos.forget(reg.ctx, g["app"])
+        context = g["header"] + ("\n" + g["detail"] if deep else "")
+        self.send("context", app=g["app"], detail=bool(deep), tokens=tokens.count(context), prepared=prepared)
+        return context
+
+    def _follow_up(self, msg: dict):
+        """Continue the last conversation: same registry (shell cwd, terminals, AX ids, browser tabs),
+        same history, so the provider re-reads everything before the new task from its prompt cache."""
+        task = (msg.get("task") or "").strip()
+        if not task:
+            self.send("error", message="empty task")
+            return
+        self.answer = [threading.Event(), ""]
+        reg = self.session_reg
+        g = None
+        pid = int(msg.get("context_pid") or 0)
+        if pid and (msg.get("provider") or "anthropic") != "demo":
+            g = self._glance(reg, pid)
+        context = self._context(reg, g, task, {}, "", False) if g else ""
+        self._launch(task, context, use_macros=False, follow_up=True)
+
+    def _launch(self, task: str, context: str, use_macros: bool, follow_up: bool = False):
         agent = self.agent
+        agent.cancel.clear()
 
         def run():
             t0 = time.monotonic()
             try:
-                agent.run(task, use_macros=name != "demo" and not msg.get("no_macros"), context=context)
+                agent.run(task, use_macros=use_macros, context=context, follow_up=follow_up)
             except Exception as e:  # never kill the host
                 self.send("error", message=f"{type(e).__name__}: {e}")
             finally:
-                reg.close()
-                self.send("idle", elapsed=time.monotonic() - t0)
+                self.send("idle", elapsed=time.monotonic() - t0, session=bool(agent.session), turn=agent.turns)
 
         self.worker = threading.Thread(target=run, daemon=True, name="infinite-agent")
         self.worker.start()
+
+    def end_session(self):
+        """Close the kept-alive registry (shell, terminals, browser) of the previous conversation."""
+        reg, self.session_reg = self.session_reg, None
+        if reg:
+            reg.close()
+        if self.agent:
+            self.agent.session = None
 
     def _supervise(self, reg: Registry):
         """Confirm mode: every command that changes something waits for the user."""
@@ -388,6 +440,10 @@ class Host:
             os.environ.update(allowed)
             self.provider_cache.clear()
             threading.Thread(target=self._probe_local, daemon=True).start()
+        elif t == "reset":
+            if not self.busy:
+                self.end_session()
+            self.send("session", active=False)
         elif t == "ping":
             self.send("pong", busy=self.busy)
         else:
@@ -423,7 +479,15 @@ class Host:
             self.worker.join(timeout=3)
         if self.prepared:
             self.prepared["reg"].close()
+        self.end_session()
         return 0
+
+
+def _num(v, kind=float):
+    try:
+        return kind(v) if v not in (None, "", 0, "0") else None
+    except (TypeError, ValueError):
+        return None
 
 
 def main(state_dir: str | None = None) -> int:

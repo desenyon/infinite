@@ -224,6 +224,13 @@ class TUI:
         self.console.print(self._step_block(final=True, usage=u, latency=d["latency"], stop=d.get("stop"),
                                             notes=d.get("notes") or [], tail=d.get("tail") or ""))
 
+    def _on_escalate(self, d):
+        self.model = d["to"]
+        t = Text("  ↑ ", style=f"bold {WRITE}")
+        t.append(f"escalated {d['from']} → {d['to']}", style=TEXT)
+        t.append(f"  ({d['reason']}; history carried over)", style=DIM)
+        self.console.print(t)
+
     def _on_compact(self, d):
         t = Text("  ⟲ ", style=WRITE)
         t.append(f"compacted context {human(d['before'])} → {human(d['after'])}", style=TEXT)

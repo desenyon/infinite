@@ -8,7 +8,7 @@ import os
 import sys
 
 from . import __version__, dsl, prompts, tokens
-from .agent import Agent
+from .agent import Agent, Cascade, Limits
 from .macros import MacroStore
 from .tools import Context, Registry, default_toolsets
 
@@ -43,14 +43,19 @@ def _registry(args, interactive: bool, hooks: _Hooks | None = None) -> Registry:
     hooks = hooks or _Hooks()
 
     def approve(cmd: str) -> bool:
-        if getattr(args, "yolo", False):
+        v = reg.ctx.policy.verdict(cmd) if reg.ctx.policy else None
+        if getattr(args, "yolo", False) and not (v and v[0] == "confirm"):
             return True
         if interactive and sys.stdin.isatty():
             ans = hooks.prompt(c("33", f"\nallow risky command?\n  {cmd}\n[y/N] "))
             return ans.strip().lower() in ("y", "yes")
         return False
 
-    reg = Registry(default_toolsets(), Context(result_budget=getattr(args, "result_budget", 1200), approve=approve))
+    from .policy import Policy
+
+    policy = Policy.load(_state_dir(args))
+    reg = Registry(default_toolsets(), Context(result_budget=getattr(args, "result_budget", 1200), approve=approve,
+                                               policy=policy))
     for name in filter(None, (getattr(args, "toolsets", "") or "").split(",")):
         res = reg.load([name.strip()])
         if not res.ok:
@@ -76,6 +81,8 @@ def _printer(verbose: bool):
             print(f"  {mark} [{d['index']}] {d['tokens']:,} tok{saved}")
             if body.strip():
                 print(c("2", "    " + body.replace("\n", "\n    ")))
+        elif kind == "escalate":
+            print(c("33", f"  ↑ escalated {d['from']} → {d['to']} ({d['reason']})"))
         elif kind == "compact":
             print(c("35", f"  ⟲ compacted context {d['before']:,} → {d['after']:,} tok"))
         elif kind == "macro":
@@ -90,7 +97,7 @@ def _printer(verbose: bool):
     return on
 
 
-def _drive(args, provider, task: str, reg: Registry, hooks: _Hooks, use_macros: bool) -> int:
+def _drive(args, provider, task: str, reg: Registry, hooks: _Hooks, use_macros: bool, strong=None) -> int:
     state = _state_dir(args)
     fancy = sys.stdout.isatty() and not getattr(args, "plain", False)
     tui = None
@@ -103,16 +110,35 @@ def _drive(args, provider, task: str, reg: Registry, hooks: _Hooks, use_macros: 
                   macros=MacroStore(os.path.join(state, "macros")), state_dir=state,
                   on_event=tui.on if tui else _printer(getattr(args, "verbose", False)),
                   ask_user=(lambda q: hooks.prompt(c("33", f"\n? {q}\n> "))) if sys.stdin.isatty() else None,
-                  cache_ttl=getattr(args, "cache_ttl", "5m"))
+                  cache_ttl=getattr(args, "cache_ttl", "5m"),
+                  cascade=Cascade(strong, after=getattr(args, "escalate_after", 2)) if strong else None,
+                  limits=_limits(args, reg))
+    follow = getattr(args, "follow", False) and sys.stdin.isatty()
     try:
-        if tui:
-            with tui:
-                res = agent.run(task, use_macros=use_macros)
-        else:
-            res = agent.run(task, use_macros=use_macros)
+        res = None
+        while True:
+            if tui:
+                with tui:
+                    res = agent.run(task, use_macros=use_macros, follow_up=res is not None)
+            else:
+                res = agent.run(task, use_macros=use_macros, follow_up=res is not None)
+            if not follow:
+                break
+            task = hooks.prompt(c("36", "\n› follow-up (enter to finish) ")).strip()
+            if not task:
+                break
     finally:
         reg.close()
-    return 0 if res.status == "done" else 1
+    return 0 if res and res.status == "done" else 1
+
+
+def _limits(args, reg: Registry) -> Limits:
+    p = reg.ctx.policy
+    cap = lambda a, b: b if a is None else a if b is None else min(a, b)
+    if p and p.max_steps:
+        args.max_steps = min(getattr(args, "max_steps", 40), p.max_steps)
+    return Limits(max_cost=cap(getattr(args, "max_cost", None), p.max_cost if p else None),
+                  max_tokens=cap(getattr(args, "max_tokens", None), p.max_tokens if p else None))
 
 
 def cmd_run(args):
@@ -120,9 +146,10 @@ def cmd_run(args):
 
     task = " ".join(args.task) or sys.stdin.read()
     provider = make(args.provider, args.model, args.base_url, cache_ttl=args.cache_ttl)
+    strong = make(args.provider, args.cascade, args.base_url, cache_ttl=args.cache_ttl) if args.cascade else None
     hooks = _Hooks()
     reg = _registry(args, interactive=True, hooks=hooks)
-    return _drive(args, provider, task, reg, hooks, use_macros=not args.no_macros)
+    return _drive(args, provider, task, reg, hooks, use_macros=not args.no_macros, strong=strong)
 
 
 def cmd_demo(args):
@@ -278,6 +305,11 @@ def main(argv=None):
     r.add_argument("--max-steps", type=int, default=40)
     r.add_argument("--max-output", type=int, default=1024)
     r.add_argument("--no-macros", action="store_true")
+    r.add_argument("--cascade", metavar="MODEL", help="start on --model, escalate to MODEL when it stalls")
+    r.add_argument("--escalate-after", type=int, default=2, help="stalled steps before escalating")
+    r.add_argument("--max-cost", type=float, help="stop the run at this many USD")
+    r.add_argument("--max-tokens", type=int, help="stop the run at this many prompt+output tokens")
+    r.add_argument("-f", "--follow", action="store_true", help="keep the session open for follow-up tasks")
     r.add_argument("-v", "--verbose", action="store_true")
     r.add_argument("--plain", action="store_true", help="line output instead of the live UI")
     r.add_argument("--cache-ttl", choices=["5m", "1h"], default="5m",
