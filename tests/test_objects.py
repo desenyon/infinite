@@ -126,3 +126,42 @@ def test_spoken_listing_keeps_paths_exact(tmp_path):
         assert resolve_request("list files.\ncopy a to b") is None
     finally:
         reg.close()
+
+
+def test_spoken_handles_are_scoped_read_only_and_verbatim(tmp_path):
+    from infinite.tools.objects import resolve_request
+
+    (tmp_path / 'a"b.txt').write_text("first\nsecond")
+    fake = Fake([])
+    reg = Registry(default_toolsets(), Context(cwd=str(tmp_path)))
+    agent = Agent(fake, reg, state_dir=str(tmp_path))
+    listing = agent.run("Show me the files in this folder.")
+    assert '@1 "a\\"b.txt"' in listing.answer
+    for phrase in ("How many lines are in object number one?", "Count lines in object @1."):
+        assert agent.run(phrase, follow_up=True).answer.startswith("2 lines")
+    assert agent.run("Count lines in object 1").status == "error"
+    assert not fake.calls
+    for phrase in ("Count lines in the first file", "Delete object one", "List files and send them",
+                   "Count lines in object 1 and 2", "Show files.\nCopy foo to bar"):
+        assert resolve_request(phrase) is None
+
+
+def test_graph_checks_the_open_descriptor(tmp_path, monkeypatch):
+    import os
+    from infinite.tools import objects
+
+    path = tmp_path / "source"
+    path.write_text("original")
+    other = tmp_path / ".other"
+    other.write_text("wrong\nfile")
+    reg = Registry(default_toolsets(), Context(cwd=str(tmp_path)))
+    run(reg, "objects files")
+    real_open = os.open
+
+    def replaced(name, flags, *args, **kwargs):
+        return real_open(other if name == path else name, flags, *args, **kwargs)
+
+    monkeypatch.setattr(objects.os, "open", replaced)
+    assert not run(reg, "object @1 lines").ok
+    assert not run(reg, "object @1 copy out.txt").ok
+    assert not (tmp_path / "out.txt").exists()

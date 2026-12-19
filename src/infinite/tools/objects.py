@@ -7,9 +7,9 @@ import json
 import os
 import re
 import shlex
-import shutil
 import stat
 import tempfile
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,7 +38,7 @@ class Graph:
 
     def __init__(self):
         self.ids = {}
-        self.nodes = {}
+        self.nodes = OrderedDict()
         self.sequence = 0
 
     def observe(self, node):
@@ -46,12 +46,12 @@ class Graph:
         if not ref:
             self.sequence += 1
             ref = self.ids[node.key] = f"@{self.sequence}"
-        elif ref in self.nodes:
-            del self.nodes[ref]  # keep the most recently observed handles
+        else:
+            self.nodes.move_to_end(ref)
         self.nodes[ref] = node
         if len(self.nodes) > 512:
-            oldest = next(iter(self.nodes))
-            del self.ids[self.nodes.pop(oldest).key]
+            _, oldest = self.nodes.popitem(last=False)
+            del self.ids[oldest.key]
         return ref
 
 
@@ -61,9 +61,12 @@ def graph(ctx):
     return ctx.state["objects"]
 
 
+def _version(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def _file_row(path, name, parent, info):
-    return dict(id=path, name=name, parent=parent,
-                version=[info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns])
+    return {"id": path, "name": name, "parent": parent, "version": _version(info)}
 
 
 def _file(path):
@@ -72,16 +75,28 @@ def _file(path):
 
 def file_op(ctx, node, verb, value):
     path = Path(node.row["id"])
-    if path.is_symlink() or not path.is_file() or _file(path) != node.row:
+    version = node.row["version"]
+
+    def unchanged(stream):
+        return _version(os.fstat(stream.fileno())) == version == _version(path.lstat())
+
+    # Validate the actual descriptor before reading. A path-only check can
+    # miss a replacement between inspection and open, including a FIFO.
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or _version(info) != version:
         raise UsageError("source changed, refresh objects")
-    with path.open("rb") as f:
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+        if _version(os.fstat(f.fileno())) != version:
+            raise UsageError("source changed, refresh objects")
         if verb == "lines":
             count = 0
             last = b""
             while chunk := f.read(1024 * 1024):
+                if ctx.cancelled():
+                    raise UsageError("cancelled")
                 count += chunk.count(b"\n")
                 last = chunk[-1:]
-            if _file(path) != node.row:
+            if not unchanged(f):
                 raise UsageError("source changed while counting")
             return f"{count + int(bool(last) and last != bytes([10]))} lines · {path.name}"
         dest = Path(value)
@@ -89,13 +104,17 @@ def file_op(ctx, node, verb, value):
             raise UsageError("destination already exists")
         dest.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=dest.parent) as stage:
-            shutil.copyfileobj(f, stage)
+            source = hashlib.sha256()
+            while chunk := f.read(1024 * 1024):
+                if ctx.cancelled():
+                    raise UsageError("cancelled")
+                source.update(chunk)
+                stage.write(chunk)
             stage.flush()
             stage.seek(0)
-            f.seek(0)
-            if hashlib.file_digest(stage, "sha256").digest() != hashlib.file_digest(f, "sha256").digest():
+            if hashlib.file_digest(stage, "sha256").digest() != source.digest():
                 raise UsageError("copy mismatch")
-            if ctx.cancelled() or _file(path) != node.row:
+            if ctx.cancelled() or not unchanged(f):
                 raise UsageError("source changed or cancelled")
             os.link(stage.name, dest)
             if not os.path.samefile(stage.name, dest):
@@ -148,9 +167,13 @@ def _list(a, ctx):
         lines.append(f"{kind} [{', '.join(VERBS[kind])}]")
     for row in rows[:50]:
         ref = index.observe(Node(kind, query, row))
-        items.append(dict(ref=ref, kind=kind, name=row["name"], verbs=list(VERBS[kind]),
-                          **{k: row[k] for k in ("start", "completed") if k in row}))
-        label = json.dumps(row["name"], ensure_ascii=False)
+        item = {"ref": ref, "kind": kind, "name": row["name"], "verbs": list(VERBS[kind])}
+        if "start" in row:
+            item["start"] = row["start"]
+        if "completed" in row:
+            item["completed"] = row["completed"]
+        items.append(item)
+        label = json.encoder.encode_basestring(row["name"])
         detail = row.get("start", "completed" if row.get("completed") else "")
         lines.append(f"{ref} {label} {detail}".rstrip())
     if len(rows) > 50:
@@ -249,8 +272,18 @@ def resolve_request(task: str) -> Action | None:
         return None
     # Spoken requests often include sentence case and terminal punctuation.
     # Limit normalization to the no-argument read, preserving all path bytes.
-    if task.casefold() in ("list files.", "list files", "list files?"):
+    spoken = task.strip().casefold()
+    if re.fullmatch(r"(?:list|show)(?: me)?(?: the)? files(?: in (?:this|the current) folder)?[.?]?", spoken):
         return Action("objects", ["files"], "files", raw="objects files")
+    # A spoken object number is a session handle, never a list position.
+    hit = re.fullmatch(r"(?:count (?:the )?lines in|how many lines (?:are )?in) object "
+                       r"(?:number |@|#)?([1-9][0-9]{0,8}|one|two|three|four|five|six|seven|eight|nine|ten)[.?]?", spoken)
+    if hit:
+        number = hit[1]
+        if not number.isdigit():
+            number = str("one two three four five six seven eight nine ten".split().index(number) + 1)
+        ref = "@" + number
+        return Action("object", [ref, "lines"], f"{ref} lines", raw=f"object {ref} lines")
     for cmd, pattern in [
         ("objects", rf"list (files)(?: ({path}))?"),
         ("objects", r'find (notes|reminders) ([\w .-]+)'),

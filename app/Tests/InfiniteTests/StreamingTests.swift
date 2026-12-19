@@ -151,7 +151,7 @@ func speechToRealGraph() async throws {
     voice.setEnabled(true)
     for _ in 0..<220 where idle < 1 { try await Task.sleep(for: .milliseconds(50)) }
     try #require(answers.first?.contains("@1 \"notes.txt\"") == true)
-    send("object @1 lines", follow: true)
+    send("How many lines are in object number one?", follow: true)
     for _ in 0..<100 where idle < 2 { try await Task.sleep(for: .milliseconds(50)) }
     #expect(answers.last?.hasPrefix("2 lines") == true)
     try "changed".write(to: file, atomically: true, encoding: .utf8)
