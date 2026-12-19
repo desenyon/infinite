@@ -27,7 +27,7 @@ Use type weight, alignment and one fine rule between rows to separate controls. 
 
 ## Integration plan
 
-The [100-item list](100-UPGRADES.md) groups changes by surface and includes detailed checks for each group. The desktop app owns the notch and microphone once per account on the Mac. The compact control aligns to the physical top edge. Sessions open below it, while the active transcript stays within the usable screen. For the next release, measure false wakes, Bluetooth recovery, clipping and click targets under crowded menus. Validate the Keychain and Accessibility paths with disposable accounts and documents. Use a stable signing identity for release builds to minimize repeated permission prompts.
+The [100-item list](100-UPGRADES.md) groups changes by surface and includes detailed checks for each group. The desktop app owns the notch and microphone once per account on the Mac. The compact control aligns to the physical top edge. Sessions open below it, while the active transcript stays within the usable screen. For the next release, measure false wakes, Bluetooth recovery, clipping and click targets under crowded menus. Keep the local signing identity through every development install. Test a pair of different builds against the same requirement and verify existing grants after relaunch. [Builds 104 and 105 passed on one Mac](STATUS.md#permissions-across-updates). Test clean installs and upgrades with a separate Developer ID and notarization before public distribution. Treat the move to a release identity as a possible new consent round.
 
 ## Delivery order
 

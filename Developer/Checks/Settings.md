@@ -11,4 +11,4 @@
 9. **Key replacement.** Keychain updates in place and only inserts when the item is absent. Canceled removals and failed saves produce inline feedback. Whitespace cannot erase a key.
 10. **Draft privacy.** Closing Settings or switching away from an Infinite clears unsaved key drafts. Return saves a valid key from the secure field.
 
-Run the focused Swift tests with the repository's test harness and the filter `settings`. The tests use in-memory mock Keychain calls, disposable defaults and a fake microphone. Real permission dialogs, credential storage, VoiceOver interaction and manual tab navigation still require a hardware check.
+Run the focused Swift tests with the repository's test harness and the filter `settings`. The tests use in-memory mock Keychain calls, disposable defaults and a fake microphone. On hardware, test menu and keyboard navigation, then verify that the same microphone and Accessibility grants survive an update. [Builds 104 and 105](../STATUS.md#permissions-across-updates) cover the update on one Mac. Check VoiceOver and credential migration separately.

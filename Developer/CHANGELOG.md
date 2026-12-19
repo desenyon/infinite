@@ -1,5 +1,11 @@
 # Changes
 
+## 2026-12-19 · Permissions across updates
+
+- Reuse one local signing identity per Mac. Refuse an update that would change the configured identity. Keep the previous bundle on verification failure.
+- Resume hands-free on an ordinary launch only when the user enabled it and macOS still grants microphone access. Show the running build and location together in Voice settings.
+- Verified that Microphone and Accessibility persisted from build 104 to 105, including hands-free startup. Tested the updated window shelf on all three displays. [Results](STATUS.md#permissions-across-updates)
+
 ## 2026-12-19 · Live voice and three displays
 
 - Route conversational session requests and window controls locally. Finalize stable local navigation earlier, preserve thinking pauses, and reject a changed intent during an early flush.
@@ -7,8 +13,8 @@
 - Open the LinkedIn self-profile shortcut in a new Chrome tab. Check only that tab’s destination. Keep personal profile identifiers out of receipts.
 - Add opt-in hands-off navigation. Resolve explicit searches, app launches and the self-profile shortcut before inference. Keep policy overrides and scope permission to the current user request.
 - Look up exact names without enumerating a directory. Continue a file listing, summarize a page, rank files and compare observed metadata locally. Reject stale handles.
-- Rebuild [Settings](Previews/Settings.png) with a collapsible sidebar, keyboard navigation, live connection states, a narrow layout and an isolated mic check. Render all four pages at three widths with synthetic data.
-- Identify windows by display, keep the notch available across Stage Manager sets and offer **Show** when an app returns as a thumbnail.
+- Rebuild [Settings](Previews/Settings.png) with a collapsible sidebar, keyboard navigation, live connection states, a narrow layout and an isolated mic check. Use a single native pop-up menu per choice. Test actual option selection and render all four pages at three widths with synthetic data.
+- Identify windows by display, keep the notch available across Stage Manager sets and offer **Show** when an app returns as a thumbnail. Dispatch each selected window minimization once, then verify the group against a shared animation deadline.
 - Add opt-in timing events and a physical display check using disposable windows. See [verification](STATUS.md).
 
 ## 2026-12-18 · Physical top edge and 100 improvements
