@@ -228,7 +228,8 @@ def test_prewarm_is_throttled_and_env_updates(tmp_path, monkeypatch):
     h.prepare(msg)
     assert not warms
     h.prepare({**msg, "provider": "ollama"})
-    assert len(warms) == 1 and "emitting commands" in warms[0]
+    from infinite import prompts
+    assert warms == [prompts.system(h.prepared["reg"].prompt_docs())]
     monkeypatch.delenv("INFINITE_TEST_API_KEY", raising=False)
     h.handle({"type": "env", "vars": {"INFINITE_TEST_API_KEY": "x", "HOME": "/nope"}})
     import os

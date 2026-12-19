@@ -24,4 +24,16 @@ with tempfile.TemporaryDirectory() as temp:
                           env=env, cwd=temp, text=True, check=True, timeout=10)
     events = [json.loads(line)["type"] for line in host.stdout.splitlines()]
     assert events[0] == "ready" and "pong" in events
-    print("Verified signature, native CLI, MCP and host")
+    # Use invalid coordinates so even a broken gate cannot target a live control.
+    command = "screen click invalid invalid"
+    direct = subprocess.run([cli, "exec", "--yolo", "--allow-pointer", command],
+                            input="", env=env, cwd=temp, text=True, capture_output=True, timeout=10)
+    assert direct.returncode == 1 and "disabled" in direct.stdout
+    blocked = [command, "screen fallback Missing", "$ echo test", "web eval 1"]
+    messages = [json.dumps({"id": i, "method": "tools/call", "params": {
+        "name": "run", "arguments": {"commands": cmd}}}) for i, cmd in enumerate(blocked, 1)]
+    mcp = subprocess.run([cli, "mcp"], input="\n".join(messages) + "\n", cwd=temp, text=True,
+                         capture_output=True, env={**env, "INFINITE_YOLO": "1"}, check=True, timeout=10)
+    replies = [json.loads(line)["result"] for line in mcp.stdout.splitlines()]
+    assert len(replies) == len(blocked) and all(r["isError"] and "disabled" in r["content"][0]["text"] for r in replies)
+    print("Verified signature, native CLI, MCP, host and unattended control restrictions")
