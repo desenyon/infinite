@@ -166,3 +166,39 @@ private final class SimulatedWindow {
     session.shelf.change()
     #expect(session.shelf.available && window.moves == [true])
 }
+
+@Test func windowGroupDispatchesBeforeWaitingForStageManager() throws {
+    var submitted: [Int32] = []
+    var waitedForFirst = false
+    let items = (1...3).map { n -> ShelfItem in
+        let pid = Int32(n)
+        return ShelfItem(pid: pid, app: "Test", name: "Document", icon: nil, position: {
+            if !submitted.contains(pid) { return .visible }
+            if submitted.count != 3 { waitedForFirst = true }
+            return .thumbnail
+        }, move: { park in
+            if park { submitted.append(pid) }
+            return park
+        })
+    }
+    let result = WindowShelf.transition(items, parking: true)
+    #expect(!waitedForFirst && submitted == [1, 2, 3])
+    #expect(result.kept.map(\.id) == items.map(\.id))
+    #expect(result.failures == 0)
+}
+
+@Test func stagedWindowCanSettleBeyondHalfASecond() {
+    var dispatched: ContinuousClock.Instant?
+    var attempts = 0
+    let item = ShelfItem(pid: 1, app: "Test", name: "Document", icon: nil, position: {
+        guard let dispatched else { return .visible }
+        return dispatched.duration(to: .now) >= .milliseconds(560) ? .thumbnail : .unknown
+    }, move: { _ in
+        attempts += 1
+        dispatched = .now
+        return true
+    })
+    let result = WindowShelf.transition([item], parking: true)
+    #expect(result.failures == 0 && attempts == 1)
+    #expect(result.kept.first?.id == item.id)
+}

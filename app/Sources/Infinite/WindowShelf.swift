@@ -319,35 +319,43 @@ final class WindowShelf {
         var failures = 0
         var seen = Set<UUID>()
         var restored = [ShelfItem]()
-        func atTarget(_ state: ShelfItem.Position) -> Bool { parking ? state.isParked : state == .visible }
-        for item in items where seen.insert(item.id).inserted {
+        let unique = items.filter { seen.insert($0.id).inserted }
+        if parking {
+            // Serial AX writes preserve ownership checks. Let the system
+            // animate all submitted windows together. The Stage Manager strip
+            // can take more than half a second under load.
+            let sent = unique.filter { $0.position() == .visible && $0.move(true) }
+            failures = unique.count - sent.count
+            let deadline = ContinuousClock.now.advanced(by: .milliseconds(1200))
+            for item in sent {
+                let state = observe(item, until: deadline, target: { $0.isParked })
+                // A submitted move can complete after the timeout. Retain
+                // its original handle, but never claim a rejected preflight.
+                if state != .gone { kept.append(item) }
+                if !state.isParked { failures += 1 }
+            }
+            return (kept, failures)
+        }
+
+        // Restore one at a time because raising a staged window can
+        // activate its application, unlike minimization.
+        for item in unique {
             let before = item.position()
-            if !parking && (before == .gone || before == .visible) { continue }
-            // Returning a staged window can activate its app. Quit leaves
-            // it in the Stage Manager strip for the user to select.
-            if !parking && restoringOnQuit && before == .thumbnail { continue }
-            guard parking ? before == .visible : before.isParked else {
-                if !parking { kept.append(item) }
+            if before == .gone || before == .visible { continue }
+            if restoringOnQuit && before == .thumbnail { continue }
+            guard before.isParked else {
+                kept.append(item)
                 failures += 1
                 continue
             }
-            let sent = item.move(parking)
-            // A rejected preflight can mean the user just hid the item.
-            // Only a submitted (including timed-out) request may claim it.
-            if parking && !sent { failures += 1; continue }
-            let deadline = ContinuousClock.now.advanced(by: .milliseconds(before == .thumbnail ? 950 : 480))
-            var after = item.position()
-            while !atTarget(after) && after != .gone && ContinuousClock.now < deadline {
-                Thread.sleep(forTimeInterval: 0.04)
-                after = item.position()
-            }
-            if after == .gone {
-                if parking { failures += 1 }
-                continue
-            }
-            if parking || after != .visible { kept.append(item) }
-            if before == .thumbnail && after == .visible { restored.append(item) }
-            if !atTarget(after) { failures += 1 }
+            _ = item.move(false)
+            let deadline = ContinuousClock.now.advanced(by: .milliseconds(before == .thumbnail ? 1100 : 700))
+            let after = observe(item, until: deadline, target: { $0 == .visible })
+            if after == .gone { continue }
+            if after != .visible {
+                kept.append(item)
+                failures += 1
+            } else if before == .thumbnail { restored.append(item) }
         }
         // Restoring a later app can stage an earlier one again. Verify once
         // after the group settles. Never alternate focus by retrying moves.
@@ -359,6 +367,16 @@ final class WindowShelf {
             }
         }
         return (kept, failures)
+    }
+
+    private nonisolated static func observe(_ item: ShelfItem, until deadline: ContinuousClock.Instant,
+                                            target: (ShelfItem.Position) -> Bool) -> ShelfItem.Position {
+        var state = item.position()
+        while state != .gone && !target(state) && ContinuousClock.now < deadline {
+            Thread.sleep(forTimeInterval: 0.04)
+            state = item.position()
+        }
+        return state
     }
 
     func reconcile() {
