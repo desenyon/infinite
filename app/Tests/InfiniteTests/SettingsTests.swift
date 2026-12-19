@@ -148,6 +148,7 @@ func settingsRenderAllPages() async throws {
             window.isReleasedWhenClosed = false
             let app = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Infinite.app")
             let settings = SettingsView(model: model, drafts: drafts, voice: voice, appURL: app,
+                                        buildNumber: ProcessInfo.processInfo.environment["INFINITE_BUILD_NUMBER"] ?? "123",
                                         hostURL: app.appendingPathComponent("Contents/Resources/runtime/infinite"))
             let host = NSHostingView(rootView: settings.defaultAppStorage(store))
             host.sizingOptions = []

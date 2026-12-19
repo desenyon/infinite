@@ -504,7 +504,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task {
                 try? await Task.sleep(for: .seconds(2))
                 model.refreshPermissions()
-                print("Accessibility=\(model.axTrusted) Microphone=\(model.microphoneGranted) HandsFree=\(voice.armed)")
+                let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
+                print("Build=\(build) Accessibility=\(model.axTrusted) Microphone=\(model.microphoneGranted) HandsFree=\(voice.armed)")
                 fflush(stdout)
                 if !model.axTrusted || !model.microphoneGranted { settings.show() }
             }

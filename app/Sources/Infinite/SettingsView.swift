@@ -147,6 +147,7 @@ struct SettingsView: View {
     let drafts: Drafts
     var voice = Voice.shared
     var appURL = Bundle.main.bundleURL
+    var buildNumber = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
     var hostURL = HostProcess.locate()
 
     static let strongHint: [String: String] = ["anthropic": "claude-sonnet-5-5", "openai": "gpt-6.1-sol",
@@ -329,7 +330,8 @@ struct SettingsView: View {
                 Permissions.requestScreen()
             }
             RowDivider()
-            Row(icon: "folder", title: "App location", detail: (appURL.path as NSString).abbreviatingWithTildeInPath) {
+            Row(icon: "folder", title: buildNumber.map { "App location · Build \($0)" } ?? "App location",
+                detail: (appURL.path as NSString).abbreviatingWithTildeInPath) {
                 Button("Show in Finder") {
                     NSWorkspace.shared.activateFileViewerSelecting([appURL])
                 }.buttonStyle(GlassButtonStyle())
