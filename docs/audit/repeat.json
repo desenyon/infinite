@@ -1,0 +1,236 @@
+{
+  "python": "3.13.16",
+  "system": "Darwin",
+  "macos": "27.2",
+  "machine": "arm64",
+  "encoder": "heuristic",
+  "immediate": {
+    "spawn_to_ready": {
+      "median_ms": 38.659,
+      "samples_ms": [
+        46.843,
+        43.801,
+        38.631,
+        37.901,
+        38.916,
+        40.794,
+        38.391,
+        38.224,
+        37.83,
+        40.143,
+        38.659
+      ]
+    },
+    "start_to_action": {
+      "median_ms": 136.30450000000002,
+      "samples_ms": [
+        183.82,
+        139.592,
+        129.289,
+        127.184,
+        136.547,
+        134.263,
+        151.488,
+        126.831,
+        161.29,
+        136.062
+      ]
+    },
+    "start_to_finish": {
+      "median_ms": 315.567,
+      "samples_ms": [
+        343.764,
+        318.719,
+        326.028,
+        301.796,
+        303.568,
+        297.066,
+        312.62,
+        318.514,
+        358.973,
+        301.92
+      ]
+    },
+    "errors": [
+      "KeyError: 'AXIsProcessTrusted'"
+    ]
+  },
+  "after_probes": {
+    "spawn_to_ready": {
+      "median_ms": 38.942,
+      "samples_ms": [
+        38.198,
+        38.003,
+        37.693,
+        38.639,
+        39.061,
+        39.634,
+        39.163,
+        40.077,
+        38.942,
+        39.504,
+        38.615
+      ]
+    },
+    "start_to_action": {
+      "median_ms": 25.582,
+      "samples_ms": [
+        25.023,
+        25.829,
+        24.67,
+        24.85,
+        25.952,
+        26.042,
+        27.013,
+        27.507,
+        25.075,
+        24.212,
+        25.582
+      ]
+    },
+    "start_to_finish": {
+      "median_ms": 193.183,
+      "samples_ms": [
+        178.797,
+        186.587,
+        199.545,
+        193.183,
+        193.968,
+        196.992,
+        187.197,
+        200.871,
+        191.042,
+        184.081,
+        195.943
+      ]
+    },
+    "errors": []
+  },
+  "timings": {
+    "shell_1MiB_before_compression": {
+      "median_ms": 59.753,
+      "samples_ms": [
+        59.753,
+        97.475,
+        84.122,
+        58.1,
+        57.45
+      ]
+    },
+    "shell_2MiB_before_compression": {
+      "median_ms": 201.73,
+      "samples_ms": [
+        204.277,
+        201.73,
+        233.798,
+        199.023,
+        197.055
+      ]
+    },
+    "shell_4MiB_before_compression": {
+      "median_ms": 766.678,
+      "samples_ms": [
+        771.704,
+        766.099,
+        784.299,
+        766.678,
+        760.308
+      ]
+    },
+    "miss_100_templates": {
+      "median_ms": 3.548,
+      "samples_ms": [
+        8.711,
+        3.739,
+        3.548,
+        3.52,
+        3.532,
+        3.514,
+        3.642
+      ]
+    },
+    "miss_1000_templates": {
+      "median_ms": 84.956,
+      "samples_ms": [
+        82.915,
+        84.052,
+        85.562,
+        84.264,
+        85.404,
+        84.956,
+        88.003
+      ]
+    },
+    "parse_200_prefixes": {
+      "median_ms": 47.79,
+      "samples_ms": [
+        47.603,
+        47.112,
+        46.745,
+        48.113,
+        47.79,
+        47.914,
+        48.409
+      ]
+    },
+    "parse_200_once": {
+      "median_ms": 0.491,
+      "samples_ms": [
+        0.749,
+        1.251,
+        0.622,
+        0.491,
+        0.47,
+        0.47,
+        0.481
+      ]
+    }
+  },
+  "outcomes": {
+    "token_cap_1": {
+      "status": "done",
+      "calls": 1,
+      "tokens": 596,
+      "synthetic_usd": 0.596
+    },
+    "usd_cap_0.01": {
+      "status": "done",
+      "calls": 1,
+      "tokens": 596,
+      "synthetic_usd": 0.596
+    },
+    "source_blue": {
+      "status": "done",
+      "replay": false,
+      "saved": "blue"
+    },
+    "source_green": {
+      "status": "done",
+      "replay": true,
+      "saved": "blue"
+    },
+    "one_long_line": {
+      "budget": 1200,
+      "estimated_tokens": 27779
+    },
+    "compressed_statuses": "status 200\n  \u2026 1 similar lines \u2026\nstatus 200",
+    "follow_up": {
+      "requested_tokens": 1,
+      "active_tokens": 10000
+    }
+  },
+  "web_follow_up": [
+    {
+      "command": "open",
+      "ok": true,
+      "signup": true,
+      "error": null
+    },
+    {
+      "command": "snap",
+      "ok": false,
+      "signup": false,
+      "error": "TargetClosedError: Playwright connection closed"
+    }
+  ]
+}
