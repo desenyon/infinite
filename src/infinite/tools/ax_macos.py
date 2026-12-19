@@ -275,6 +275,7 @@ def snapshot(ctx: Context, app_name: str | None, all_windows=False, from_id: int
     else:
         app = _find_app(app_name)
         name = app.localizedName()
+        ctx.app_guard(name)
         root = _app_el(app)
         _enable_web_ax(st, app, root)
         w = Walk(st, name, max_nodes=max_nodes, match=match, max_chars=int(ctx.result_budget * 5))
@@ -381,6 +382,7 @@ def frame(el) -> tuple[float, float, float, float] | None:
 def _target(ctx: Context, ref: str, verb: str = ""):
     st = _state(ctx)
     hit = resolve_path(ref[1:]) if ref.startswith("@") else _el(st, int(ref.lstrip("#")))
+    ctx.app_guard(hit[2])
     if verb and ctx.on_event:
         f = frame(hit[0])
         if f:
@@ -421,6 +423,8 @@ def glance(ctx: Context, pid: int, deep: bool = True, budget: int = 900) -> dict
     if app is None or app.activationPolicy() != 0:
         return None
     name = app.localizedName() or "?"
+    if ctx.policy and ctx.policy.app_blocked(name):
+        return None  # never read a blocked app, not even its window title
     root = _app_el(app)
     win = _get(root, "AXFocusedWindow") or _get(root, "AXMainWindow")
     header = f"Frontmost app when invoked: {name}"

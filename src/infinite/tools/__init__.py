@@ -12,6 +12,9 @@ from dataclasses import dataclass, field, replace
 from typing import Callable
 
 from .. import compress, tokens
+
+if False:  # typing only
+    from ..policy import Policy
 from ..dsl import Action
 
 
@@ -76,6 +79,7 @@ class Context:
     state: dict = field(default_factory=dict)  # per-toolset scratch (shell, ax ids, browser...)
     approve: Callable[[str], bool] | None = None  # asked for risky commands; None = deny
     on_event: Callable[[str, dict], None] | None = None  # UI side-channel (e.g. on-screen targets)
+    policy: "Policy | None" = None
 
     def signal(self, event: str, **data) -> None:
         """Tell a UI what a tool is touching. Never affects the result the model sees."""
@@ -86,12 +90,23 @@ class Context:
                 pass
 
     def guard(self, what: str) -> str | None:
-        """Return a denial message for risky commands unless approved."""
-        if not DANGEROUS.search(what):
+        """Return a denial message unless the command may run. Order: policy deny > policy allow >
+        policy confirm > built-in risky-command policy; confirmations go to `approve`."""
+        v = self.policy.verdict(what) if self.policy else None
+        if v and v[0] == "deny":
+            return f"denied by policy rule /{v[1]}/; choose another approach"
+        if v and v[0] == "allow":
+            return None
+        if not (v or DANGEROUS.search(what)):
             return None
         if self.approve and self.approve(what):
             return None
-        return "denied: command matches the risky-command policy; choose a safer approach"
+        why = f"policy rule /{v[1]}/ needs approval" if v else "command matches the risky-command policy"
+        return f"denied: {why}; choose a safer approach"
+
+    def app_guard(self, app: str | None) -> None:
+        if self.policy and self.policy.app_blocked(app):
+            raise UsageError(f"{app} is off-limits by policy")
 
     def fit(self, text: str, budget: int | None = None) -> tuple[str, int]:
         raw = tokens.count(text)

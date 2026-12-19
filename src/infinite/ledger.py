@@ -23,7 +23,9 @@ class Ledger:
         self.steps = 0
         self.raw_obs = 0  # observation tokens before compression/diffing
         self.sent_obs = 0  # observation tokens actually placed in context
-        self.cost_fn = cost_fn
+        self.cost_fn = cost_fn  # priced per step, so a mid-run model switch is billed correctly
+        self.money = 0.0
+        self.priced = False
         self.t0 = time.time()
         self._f = open(self.path, "a", buffering=1)  # line-buffered: tailers see whole events
         self._write({"type": "start", "task": task, "provider": provider, "model": model,
@@ -34,12 +36,16 @@ class Ledger:
         self._f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
 
     def cost(self) -> float | None:
-        return self.cost_fn(self.usage) if self.cost_fn else None
+        return self.money if self.priced else None
 
     def step(self, usage: Usage, latency: float, actions: list[str], context_est: int,
              first_token: float = 0.0, stop: str | None = None, tail: str = ""):
         self.steps += 1
         self.usage = self.usage + usage
+        c = self.cost_fn(usage) if self.cost_fn else None
+        if c is not None:
+            self.money += c
+            self.priced = True
         self._write({"type": "step", "n": self.steps, "usage": asdict(usage), "latency": round(latency, 3),
                      "first_token": round(first_token, 3), "stop": stop, "actions": actions,
                      "context_est": context_est, "cost": self.cost(), "tail": tail})

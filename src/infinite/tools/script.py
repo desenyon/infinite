@@ -148,6 +148,7 @@ def _sdef(a: Action, ctx: Context) -> Result:
         raise UsageError()
     name = a.args[0]
     rest = [x for x in a.args[1:] if x != "--full"]
+    ctx.app_guard(name)
     app = app_path(name)
     if not app:
         return Result(f"no app named {name!r}", ok=False)
@@ -191,6 +192,10 @@ def _osa_cmd(lang: str):
         script = a.body if a.body is not None else a.argstr
         if not script.strip():
             raise UsageError()
+        if ctx.policy:
+            blocked = ctx.policy.apps_in_script(script)
+            if blocked:
+                return Result(f"{', '.join(blocked)} is off-limits by policy", ok=False)
         # `do shell script` reaches the shell: hold it to the same risky-command policy.
         for sh in re.findall(r'do shell script\s+"((?:[^"\\]|\\.)*)"', script) + re.findall(r"doShellScript\((['\"])(.*?)\1", script):
             cmd = sh if isinstance(sh, str) else sh[1]
