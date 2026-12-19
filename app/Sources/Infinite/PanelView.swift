@@ -74,7 +74,7 @@ private struct InputBar: View {
                     .font(.system(size: 19, weight: .regular))
                     .foregroundStyle(Theme.text)
                     .focused(focused)
-                    .disabled(model.isRunning)
+                    .disabled(model.isRunning || model.listening)
                     .onSubmit { model.submit() }
             }
             .frame(maxWidth: .infinity)
@@ -914,7 +914,7 @@ private struct ModeToggle: View {
     }
 
     private func seg(_ id: String, _ help: String) -> some View {
-        let on = model.mode == id
+        let on = (model.isRunning && model.lastWasVoice ? "confirm" : model.mode) == id
         return Button { model.mode = id } label: {
             Text(id == "auto" ? "Auto" : "Confirm")
                 .font(.system(size: 11, weight: .medium))

@@ -69,6 +69,8 @@ import Testing
     let third = inputs[2]
     third.segment("Hey Infinite, look", false)
     third.segment("Hey Infinite, look up flights.", true)
+    for _ in 0..<100 where voice.preparing { await Task.yield() }
+    voice.finish()
     third.ended(nil)
     third.ended(nil)
     #expect(tasks == ["look up flights."] && inputs.count == 4)
@@ -78,10 +80,11 @@ import Testing
 
 @MainActor @Test func voicePolicyAndDraftIsolation() throws {
     let model = AppModel()
-    model.draft = "Keep this typed text"
     model.apply(["type":"ready", "providers":[["id":"native","ready":true]]])
     var sent = [JSON]()
     model.send = { sent.append($0) }
+    model.insertDictation("Keep this typed text")
+    #expect(sent.isEmpty)
     model.submit(spoken: "Show my files")
     #expect(sent.count == 1)
     let request = try #require(sent.first)
@@ -93,13 +96,12 @@ import Testing
 @MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["INFINITE_AUDIO"] != nil))
 func localAudioReplay() async throws {
     guard #available(macOS 26, *) else { return }
-    let locale = try #require(await LocalSpeech.locale())
     let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["INFINITE_AUDIO"]!)
     let clips = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
         .filter { $0.pathExtension == "aiff" }.sorted { $0.path < $1.path }
     #expect(!clips.isEmpty)
     for clip in clips {
-        let speech = LocalSpeech(locale: locale)
+        let speech = try #require(await LocalSpeech.installed())
         let output = try #require(await speech.outputFormat)
         let file = try AVAudioFile(forReading: clip)
         let converter = try SpeechConverter(from: file.processingFormat, to: output)

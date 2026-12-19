@@ -147,6 +147,8 @@ final class Voice {
     }
 
     private func capture() {
+        notice = nil
+        dismissal?.cancel()
         active = true
         armed = false
         lastSound = .now
@@ -176,10 +178,10 @@ final class Voice {
         silence?.cancel()
         guard !text.isEmpty else { return }
         silence = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(950))
+            try? await Task.sleep(for: .milliseconds(final ? 120 : 350))
             guard !Task.isCancelled, let self else { return }
-            while self.lastSound.duration(to: .now) < .milliseconds(680) {
-                try? await Task.sleep(for: .milliseconds(100))
+            while self.lastSound.duration(to: .now) < .milliseconds(840) {
+                try? await Task.sleep(for: .milliseconds(60))
                 if Task.isCancelled { return }
             }
             self.finish()
@@ -201,7 +203,7 @@ final class Voice {
 
     private func ended(_ error: Error?) {
         if let error { fail(error); return }
-        guard active else { fail(SpeechFailure.stream); return }
+        guard active, finishing || mode != .wake else { fail(SpeechFailure.stream); return }
         let command = gate.command
         let mode = mode
         reset()

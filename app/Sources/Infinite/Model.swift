@@ -166,8 +166,17 @@ final class AppModel {
     var screenTrusted = CGPreflightScreenCaptureAccess()
 
     // composer
+    @ObservationIgnored private var dictating = false
     var draft = "" {
-        didSet { if oldValue.isEmpty && !draft.isEmpty { prepare() } }
+        didSet { if oldValue.isEmpty && !draft.isEmpty && !dictating { prepare() } }
+    }
+
+    func insertDictation(_ text: String) {
+        guard !isRunning else { return }
+        dictating = true
+        defer { dictating = false }
+        draft += (draft.isEmpty ? "" : " ") + text
+        focusTick += 1
     }
     /// The app the user was in when they summoned the panel (the panel never activates, so it stays frontmost).
     @ObservationIgnored var contextPID: Int32 = 0

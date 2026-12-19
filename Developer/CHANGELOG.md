@@ -18,3 +18,9 @@
 - Added a nonactivating voice surface with the live command, session, provider, cancel and finish. The menu icon no longer runs a separate opacity timer.
 - Flattened the [session list](Previews/Sessions.png) into aligned rows. Added speech, keyboard and hands-free controls. Creating an Infinite from the notch keeps it there.
 - Moved recent tasks and examples behind ⌘ R in the composer. Kept all permission controls in Settings.
+
+### Clocked speech and focus fixes
+
+- Added a reproducible, microphone-free stream test. Measured a delayed wake from the long-form engine and switched to Apple short dictation where installed. Kept the long-form fallback.
+- Used speech level plus transcript stability to avoid a second full pause after the recognizer finishes.
+- Removed the automatic keyboard window from scripted runs. Added a no-preparation dictation path and show the effective confirmation policy during spoken runs.

@@ -40,10 +40,8 @@ final class SpeechInput: VoiceInput {
     private var abort: () -> Void = {}
 
     func start(background: Bool) async throws {
-        if #available(macOS 26, *), SpeechTranscriber.isAvailable,
-           let locale = await LocalSpeech.locale() {
+        if #available(macOS 26, *), let speech = await LocalSpeech.installed() {
             guard !cancelled else { return }
-            let speech = LocalSpeech(locale: locale)
             guard let format = await speech.outputFormat else { throw SpeechFailure.assets }
             try await speech.analyzer.prepareToAnalyze(in: format)
             guard !cancelled else { return }
@@ -105,6 +103,15 @@ final class SpeechInput: VoiceInput {
         }
     }
 
+    nonisolated static func meter(_ buffer: AVAudioPCMBuffer) -> Double {
+        guard let data = buffer.floatChannelData?[0] else { return 0 }
+        let n = Int(buffer.frameLength)
+        var energy: Float = 0
+        for i in stride(from: 0, to: n, by: 4) { energy += data[i] * data[i] }
+        let rms = sqrt(Double(energy) / Double(max(1, n / 4)))
+        return min(1, max(0, (20 * log10(max(rms, 1e-6)) + 55) / 43))
+    }
+
     private func listen(_ format: AVAudioFormat, feed: @escaping @Sendable (AVAudioPCMBuffer) -> Bool) throws {
         guard format.sampleRate > 0, format.channelCount > 0 else { throw SpeechFailure.format }
         engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
@@ -114,12 +121,7 @@ final class SpeechInput: VoiceInput {
                 }
                 return
             }
-            guard let data = buffer.floatChannelData?[0] else { return }
-            let n = Int(buffer.frameLength)
-            var energy: Float = 0
-            for i in stride(from: 0, to: n, by: 4) { energy += data[i] * data[i] }
-            let rms = sqrt(Double(energy) / Double(max(1, n / 4)))
-            let level = min(1, max(0, (20 * log10(max(rms, 1e-6)) + 55) / 43))
+            let level = SpeechInput.meter(buffer)
             Task { @MainActor in self?.level(level) }
         }
         tapped = true
@@ -183,18 +185,30 @@ final class SpeechConverter: @unchecked Sendable {
 
 @available(macOS 26, *)
 @MainActor final class LocalSpeech {
-    let transcriber: SpeechTranscriber
+    private let transcriber: any SpeechModule
     let analyzer: SpeechAnalyzer
 
-    static func locale() async -> Locale? {
-        let installed = await SpeechTranscriber.installedLocales.filter { $0.language.languageCode == "en" }
+    private static func english(_ locales: [Locale]) -> Locale? {
+        let installed = locales.filter { $0.language.languageCode == "en" }
         return installed.first { $0.region == Locale.current.region } ??
             installed.first { $0.region == "US" } ?? installed.first
     }
 
-    init(locale: Locale) {
-        transcriber = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
-        analyzer = SpeechAnalyzer(modules: [transcriber])
+    static func installed() async -> LocalSpeech? {
+        // Short dictation delivers the wake phrase earlier in clocked command
+        // replays. Require local assets and never download a model implicitly.
+        if let locale = english(await DictationTranscriber.installedLocales) {
+            return LocalSpeech(DictationTranscriber(locale: locale, preset: .progressiveShortDictation))
+        }
+        if SpeechTranscriber.isAvailable, let locale = english(await SpeechTranscriber.installedLocales) {
+            return LocalSpeech(SpeechTranscriber(locale: locale, preset: .progressiveTranscription))
+        }
+        return nil
+    }
+
+    private init(_ transcriber: any SpeechModule) {
+        self.transcriber = transcriber
+        analyzer = SpeechAnalyzer(modules: [transcriber], options: .init(priority: .userInitiated, modelRetention: .lingering))
     }
 
     var outputFormat: AVAudioFormat? {
@@ -203,9 +217,16 @@ final class SpeechConverter: @unchecked Sendable {
 
     func run(_ stream: AsyncStream<AnalyzerInput>, segment: (String, Bool) -> Void) async throws {
         async let audio: Void = consume(stream)
-        for try await result in transcriber.results {
-            try Task.checkCancellation()
-            segment(String(result.text.characters), result.isFinal)
+        if let dictation = transcriber as? DictationTranscriber {
+            for try await result in dictation.results {
+                try Task.checkCancellation()
+                segment(String(result.text.characters), result.isFinal)
+            }
+        } else if let speech = transcriber as? SpeechTranscriber {
+            for try await result in speech.results {
+                try Task.checkCancellation()
+                segment(String(result.text.characters), result.isFinal)
+            }
         }
         try await audio
     }

@@ -346,10 +346,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         voice.onCommand = { [weak self] mode, text in
             guard let self else { return }
             if mode == .dictate {
-                if !self.model.isRunning {
-                    self.model.draft += (self.model.draft.isEmpty ? "" : " ") + text
-                    self.model.focusTick += 1
-                }
+                self.model.insertDictation(text)
                 return
             }
             self.perform(SpokenAction(text))
@@ -439,7 +436,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let i = args.firstIndex(of: "--pace"), i + 1 < args.count { model.demoPace = Double(args[i + 1]) }
         if let i = args.firstIndex(of: "--run"), i + 1 < args.count {
             let task = args[i + 1]
-            panel.show(key: true)
             waitForHost { [weak self] in
                 self?.model.draft = task == "demo" ? "" : task
                 if task == "demo" { self?.model.provider = "demo" }

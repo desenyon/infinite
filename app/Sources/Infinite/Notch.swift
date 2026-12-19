@@ -161,7 +161,8 @@ var body: some View {
             }
         }
         .frame(width: notch.size.width, height: notch.size.height)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .fixedSize()
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
         .background(.black)
         .clipShape(Lip())
         .foregroundStyle(Theme.text)
@@ -184,6 +185,8 @@ var body: some View {
                         Text("\(group.running) working")
                     } else if group.parked > 0 {
                         Text("\(group.parked) tucked away")
+                    } else if group.selected.model.phase == .finished {
+                        Text(group.selected.activity)
                     } else if group.sessions.count > 1 {
                         Text("\(group.sessions.count) Infinites")
                     } else {
