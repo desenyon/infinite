@@ -86,28 +86,23 @@ def _snap(ctx: Context, selector: str = "body", force_full: bool = False) -> tup
     return out, raw
 
 
-def _settle(page):
-    try:
-        page.wait_for_load_state("networkidle", timeout=3000)
-    except Exception:
-        pass
-
-
 def locate(page, args: list[str]):
     if not args:
         raise UsageError()
     kind = args[0]
     if kind == "text":
-        return page.get_by_text(args[1]).first
+        return page.get_by_text(args[1], exact=True)
     if kind == "css":
-        return page.locator(args[1]).first
+        return page.locator(args[1])
     if kind == "label":
-        return page.get_by_label(args[1]).first
-    name = args[1] if len(args) > 1 else None
-    loc = page.get_by_role(kind, name=name, exact=True) if name else page.get_by_role(kind)
-    if name and loc.count() == 0:
-        loc = page.get_by_role(kind, name=name)
-    return loc.first
+        return page.get_by_label(args[1], exact=True)
+    return page.get_by_role(kind, name=args[1], exact=True) if len(args) > 1 else page.get_by_role(kind)
+
+
+def _wait(a: Action, ctx: Context) -> Result:
+    locate(_b(ctx).page, a.args).wait_for(state="visible", timeout=5000)
+    text, raw = _snap(ctx)
+    return Result(text, raw_tokens=raw, observe=True, stale_key="web:snap")
 
 
 def _open(a: Action, ctx: Context) -> Result:
@@ -116,7 +111,6 @@ def _open(a: Action, ctx: Context) -> Result:
     url = a.args[0] if "://" in a.args[0] else "https://" + a.args[0]
     page = _b(ctx).page
     page.goto(url, wait_until="domcontentloaded", timeout=30_000)
-    _settle(page)
     text, raw = _snap(ctx)
     return Result(text, raw_tokens=raw, stale_key="web:snap")
 
@@ -130,7 +124,6 @@ def _snapcmd(a: Action, ctx: Context) -> Result:
 def _click(a: Action, ctx: Context) -> Result:
     page = _b(ctx).page
     locate(page, a.args).click(timeout=10_000)
-    _settle(page)
     text, raw = _snap(ctx)
     return Result("clicked\n" + text, raw_tokens=raw, stale_key="web:snap")
 
@@ -139,8 +132,11 @@ def _fill(a: Action, ctx: Context) -> Result:
     if len(a.args) < 3 and not (len(a.args) == 2 and a.args[0] in ("css", "label", "text")):
         raise UsageError()
     page = _b(ctx).page
-    locate(page, a.args[:-1]).fill(a.args[-1], timeout=10_000)
-    return Result("filled")
+    field = locate(page, a.args[:-1])
+    field.fill(a.args[-1], timeout=10_000)
+    if field.input_value(timeout=2000) != a.args[-1]:
+        return Result("fill uncertain, inspect current field", ok=False)
+    return Result("filled", verified=True)
 
 
 def _press(a: Action, ctx: Context) -> Result:
@@ -148,7 +144,6 @@ def _press(a: Action, ctx: Context) -> Result:
         raise UsageError()
     page = _b(ctx).page
     page.keyboard.press(a.args[0])
-    _settle(page)
     text, raw = _snap(ctx)
     return Result(text, raw_tokens=raw, stale_key="web:snap")
 
@@ -175,7 +170,6 @@ def _eval(a: Action, ctx: Context) -> Result:
 def _back(a: Action, ctx: Context) -> Result:
     page = _b(ctx).page
     page.go_back()
-    _settle(page)
     text, raw = _snap(ctx)
     return Result(text, raw_tokens=raw, stale_key="web:snap")
 
@@ -187,6 +181,7 @@ def toolset() -> Toolset:
         summary="browser via aria snapshots (text, diffed) + role/name locators",
         check=_check,
         tools=[
+            T("web wait", "web wait ROLE NAME", "wait for visible target, return diff", _wait, observe=True),
             T("web open", "web open URL", "navigate; returns snapshot", _open),
             T("web snap", "web snap [CSS] [--full]", "aria outline; repeats return diffs", _snapcmd, observe=True),
             T("web click", "web click ROLE \"NAME\" | text|css|label X", "click; returns diff", _click),

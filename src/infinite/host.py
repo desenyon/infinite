@@ -46,6 +46,12 @@ LABELS = {"anthropic": "Anthropic", "openai": "OpenAI", "ollama": "Ollama", "lms
           "vllm": "vLLM", "openrouter": "OpenRouter", "chatgpt": "ChatGPT", "github": "GitHub Models"}
 
 
+class Turn(threading.Event):
+    """One unit of work on the conversation's persistent executor."""
+    def join(self, timeout=None):
+        self.wait(timeout)
+
+
 class Host:
     def __init__(self, out=None, state_dir: str | None = None, make_provider=None):
         self.out = out or sys.stdout
@@ -55,7 +61,7 @@ class Host:
         self.state = os.path.abspath(os.path.expanduser(
             state_dir or os.environ.get("INFINITE_HOME") or "~/.infinite"))
         self.agent: Agent | None = None
-        self.worker: threading.Thread | None = None
+        self.worker: Turn | None = None
         self.ids = itertools.count(1)
         self.waits: dict[int, list] = {}  # id -> [Event, allow]
         self.answer: list = [threading.Event(), ""]
@@ -81,7 +87,7 @@ class Host:
 
     @property
     def busy(self) -> bool:
-        return bool(self.worker and self.worker.is_alive())
+        return bool(self.worker and not self.worker.is_set())
 
     # ------------------------------------------------------------ providers
     def providers(self, keys: dict | None = None) -> list[dict]:
@@ -383,6 +389,7 @@ class Host:
     def _launch(self, task: str, context: str, use_macros: bool, follow_up: bool = False):
         agent = self.agent
         agent.cancel.clear()
+        turn = self.worker = Turn()
 
         def run():
             t0 = time.monotonic()
@@ -391,16 +398,22 @@ class Host:
             except Exception as e:  # never kill the host
                 self.send("error", message=f"{type(e).__name__}: {e}")
             finally:
+                turn.set()
                 self.send("idle", elapsed=time.monotonic() - t0, session=bool(agent.session), turn=agent.turns)
 
-        self.worker = threading.Thread(target=run, daemon=True, name="infinite-agent")
-        self.worker.start()
+        if not follow_up:
+            from concurrent.futures import ThreadPoolExecutor
+            self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="infinite-session")
+        self.executor.submit(run)
 
     def end_session(self):
         """Close the kept-alive registry (shell, terminals, browser) of the previous conversation."""
         reg, self.session_reg = self.session_reg, None
         if reg:
-            reg.close()
+            closing = self.executor.submit(reg.close)
+            self.executor.shutdown(wait=False)
+            if not self.busy:
+                closing.result()
         if self.agent:
             self.agent.session = None
 

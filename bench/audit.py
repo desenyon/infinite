@@ -115,6 +115,11 @@ def hot_paths(root):
             dsl.parse(buf, {"read"})
 
     result["parse_200_prefixes"] = samples(7, parse_prefixes)
+    def incremental():
+        parser = dsl.StreamParser({"read"})
+        assert sum(len(parser.feed("read foo\n")) for _ in range(200)) == 200
+
+    result["parse_200_incremental"] = samples(7, incremental)
     result["parse_200_once"] = samples(7, lambda: dsl.parse("read foo\n" * 200, {"read"}))
     return result
 
@@ -132,7 +137,8 @@ def outcomes(root):
                                 tokens=run.usage.prompt + run.usage.output, synthetic_usd=run.cost)
 
         store = MacroStore(str(root / "replay"))
-        agent = Agent(Fake(["$ cat source.txt", "write summary.txt <<E\nblue\nE", "done saved"]),
+        agent = Agent(Fake(["$ cat source.txt", "write summary.txt <<E\nblue\nE", "done saved",
+                           "$ cat source.txt", "write summary.txt <<E\ngreen\nE", "done saved"]),
                       reg, macros=store, state_dir=str(root))
         task = "write the current color to the summary"
         for color in ("blue", "green"):

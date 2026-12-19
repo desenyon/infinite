@@ -128,9 +128,11 @@ class Agent:
         q: queue.Queue = queue.Queue()
         abort = threading.Event()
 
+        provider = self.provider
+
         def reader():
             try:
-                for item in self.provider.stream(system, msgs, self.max_output, abort):
+                for item in provider.stream(system, msgs, self.max_output, abort):
                     q.put(item)
             except BaseException as e:  # surfaced on the main thread
                 q.put(e)
@@ -138,6 +140,8 @@ class Agent:
 
         t0 = time.monotonic()
         threading.Thread(target=reader, daemon=True, name="infinite-stream").start()
+        parser = dsl.StreamParser(commands)
+        streamed = []
         buf, comp = "", None
         first_token = 0.0
         ran = 0  # number of parsed actions already handled
@@ -181,6 +185,7 @@ class Agent:
             except queue.Empty:
                 if self.cancel.is_set():
                     abort.set()
+                    raise InterruptedError("stream cancelled, usage unknown")
                 continue
             if item is StopIteration:
                 break
@@ -193,8 +198,9 @@ class Agent:
                 first_token = time.monotonic() - t0
             buf += item
             self.emit("delta", {"text": item})
-            if "\n" in item and not (final or failed):
-                handle(dsl.parse(buf[: buf.rfind("\n") + 1], commands).actions)
+            if not (final or failed):
+                streamed.extend(parser.feed(item))
+                handle(streamed)
 
         assert comp is not None
         parsed = dsl.parse(buf, commands)
@@ -327,7 +333,7 @@ class Agent:
                 if stats:
                     ledger.event("compact", **stats)
                     self.emit("compact", stats)
-        except KeyboardInterrupt:
+        except (KeyboardInterrupt, InterruptedError):
             status, answer = "interrupted", "stopped by user"
         except Exception as e:
             status, answer = "error", f"{type(e).__name__}: {e}"

@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 
 from .. import compress, diff
 from ..dsl import Action
-from . import Context, Result, Tool, Toolset, UsageError
+from . import child_env, Context, Result, Tool, Toolset, UsageError
 
 KEYS = {
     "enter": "\r", "return": "\r", "tab": "\t", "esc": "\x1b", "escape": "\x1b", "space": " ",
@@ -85,13 +85,14 @@ class Session:
     def write(self, data: str):
         os.write(self.master, data.encode())
 
-    def settle(self, quiet: float = 0.25, limit: float = 4.0, until: str | None = None, at_least: float = 0.0):
+    def settle(self, quiet: float = 0.25, limit: float = 4.0, until: str | None = None, at_least: float = 0.0,
+               after: int = -1):
         """Wait at least `at_least` seconds, then until output pauses (or `until` shows on screen)."""
         time.sleep(max(at_least, 0.05))
         t0 = time.monotonic()
         while time.monotonic() - t0 < limit:
             if until is not None:
-                if until in self.render():
+                if self.bytes_in > after and until in self.render():
                     return True
             elif time.monotonic() - self.last_byte >= quiet or not self.alive:
                 return True
@@ -125,7 +126,7 @@ def spawn(name: str, command: str, cwd: str, cols: int = 100, rows: int = 30) ->
 
     master, slave = os.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
-    env = {**os.environ, "TERM": "xterm-256color", "COLUMNS": str(cols), "LINES": str(rows),
+    env = {**child_env(), "TERM": "xterm-256color", "COLUMNS": str(cols), "LINES": str(rows),
            "PAGER": "cat", "GIT_PAGER": "cat"}
     for k in ("NO_COLOR", "CI"):  # interactive programs should behave interactively
         env.pop(k, None)
@@ -245,10 +246,12 @@ def _send(a: Action, ctx: Context) -> Result:
         return Result(denied, ok=False)
     if not s.alive:
         return Result(f"{name} has exited ({s.proc.returncode}); `term open` it again", ok=False)
+    previous = s.bytes_in
     s.write(text)
-    ok = s.settle(until=kw.get("until"), limit=10.0 if kw.get("until") else 4.0, at_least=kw.get("wait", 0.0))
+    ok = s.settle(after=previous, until=kw.get("until"), limit=10.0 if kw.get("until") else 4.0, at_least=kw.get("wait", 0.0))
     r = _view(s, ctx)
     if not ok:
+        r.ok = False
         r.text = f"(gave up waiting for {kw.get('until')!r})\n" + r.text
     return r
 

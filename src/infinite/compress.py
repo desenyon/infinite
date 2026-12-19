@@ -76,7 +76,8 @@ def collapse_runs(lines: list[str], min_run: int = 3) -> list[str]:
     while i < n:
         j = i + 1
         shape = _shape(lines[i])
-        while j < n and _shape(lines[j]) == shape:
+        progress = lines[i].startswith(("Downloading ", "Uploading "))
+        while j < n and (lines[j] == lines[i] or (progress and _shape(lines[j]) == shape)):
             j += 1
         run = j - i
         if run >= min_run and shape:

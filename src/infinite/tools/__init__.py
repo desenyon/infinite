@@ -143,8 +143,7 @@ class Registry:
         if lazy:
             parts.append("Load more with `use NAME` (docs appear once):")
             for ts in lazy:
-                why = ts.check()
-                parts.append(f"  {ts.name:7} {ts.summary}" + (f"  [unavailable: {why}]" if why else ""))
+                parts.append(f"  {ts.name:7} {ts.summary}")
         return "\n".join(parts)
 
     def resolve(self, action: Action) -> tuple[Toolset, Tool, Action] | None:
@@ -242,3 +241,10 @@ def default_toolsets() -> list[Toolset]:
 
     return [objects.toolset(), shell.toolset(), fs.toolset(), term.toolset(), script.toolset(), ax_macos.toolset(), web.toolset(),
             screen.toolset()]
+
+
+def child_env():
+    """Avoid passing provider credentials directly to subprocesses. This is not a sandbox."""
+    import os
+    return {k: v for k, v in os.environ.items()
+            if not k.upper().endswith(("_API_KEY", "_TOKEN", "_PASSWORD", "_SECRET", "_AUTH"))}

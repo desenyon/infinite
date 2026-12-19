@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import queue
 import re
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -13,7 +14,7 @@ import uuid
 
 from .. import compress
 from ..dsl import Action
-from . import Context, Result, Tool, Toolset
+from . import child_env, Context, Result, Tool, Toolset
 
 
 class Shell:
@@ -24,7 +25,7 @@ class Shell:
         self._start()
 
     def _start(self):
-        env = {**os.environ, **compress.QUIET_ENV}
+        env = {**child_env(), **compress.QUIET_ENV}
         env.pop("PROMPT_COMMAND", None)
         self.p = subprocess.Popen(
             [self.shell, "--noprofile", "--norc"],
@@ -36,23 +37,29 @@ class Shell:
             start_new_session=True,
             bufsize=0,
         )
-        self.q: queue.Queue[bytes | None] = queue.Queue()
+        self.q: queue.Queue[bytes | None] = queue.Queue(maxsize=32)
         fd = self.p.stdout.fileno()
 
-        def pump(q=self.q):
+        self.stopped = threading.Event()
+
+        def pump(q=self.q, stopped=self.stopped):
             while True:
                 try:
                     chunk = os.read(fd, 65536)
                 except OSError:
                     chunk = b""
-                if not chunk:
-                    q.put(None)
+                while not stopped.is_set():
+                    try:
+                        q.put(chunk or None, timeout=0.1)
+                        break
+                    except queue.Full:
+                        continue
+                if not chunk or stopped.is_set():
                     return
-                q.put(chunk)
 
         threading.Thread(target=pump, daemon=True).start()
 
-    def run(self, cmd: str, timeout: float = 120.0) -> tuple[str, int | None, bool]:
+    def run(self, cmd: str, timeout: float = 120.0, cancelled=lambda: False) -> tuple[str, int | None, bool]:
         """Run in the persistent shell. Returns (output, exit_code, timed_out)."""
         if self.p.poll() is not None:
             self._start()
@@ -65,12 +72,13 @@ class Shell:
         line = f". '{script}' < /dev/null\nprintf '\\n{marker} %s %s\\n' \"$?\" \"$PWD\"\n"
         self.p.stdin.write(line.encode())
         self.p.stdin.flush()
-        buf = b""
+        buf = bytearray()
+        needle = marker.encode()
         pat = re.compile(rb"\n?" + marker.encode() + rb" (\d+) ([^\n]*)\n")
         deadline = time.monotonic() + timeout
         while True:
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if remaining <= 0 or cancelled():
                 self._kill()
                 return buf.decode(errors="replace"), None, True
             try:
@@ -81,13 +89,19 @@ class Shell:
                 code = self.p.wait()
                 self._start()
                 return buf.decode(errors="replace") + f"\n[shell exited {code}; restarted]", code, False
-            buf += chunk
-            m = pat.search(buf)
+            if len(buf) > 8 * 1024 * 1024:
+                buf[4194304:-65536] = b"\n[output truncated]\n"
+            start = max(0, len(buf) - 8192)
+            buf.extend(chunk)
+            if buf.find(needle, start) < 0:
+                continue
+            m = pat.search(buf, start)
             if m:
                 self.cwd = m.group(2).decode(errors="replace") or self.cwd
                 return buf[: m.start()].decode(errors="replace"), int(m.group(1)), False
 
     def _kill(self):
+        self.stopped.set()
         try:
             os.killpg(self.p.pid, signal.SIGKILL)
         except Exception:
@@ -96,13 +110,11 @@ class Shell:
             self.p.wait(timeout=2)
         except Exception:
             pass
-        self._start()
+
 
     def close(self):
-        try:
-            os.killpg(self.p.pid, signal.SIGKILL)
-        except Exception:
-            pass
+        self._kill()
+        shutil.rmtree(self.dir, ignore_errors=True)
 
 
 def get_shell(ctx: Context) -> Shell:
@@ -125,7 +137,7 @@ def _sh(a: Action, ctx: Context) -> Result:
     if denied:
         return Result(denied, ok=False)
     sh = get_shell(ctx)
-    out, code, timed_out = sh.run(cmd, timeout)
+    out, code, timed_out = sh.run(cmd, timeout, ctx.cancelled)
     ctx.cwd = sh.cwd
     text, raw = ctx.fit(out)
     if not text.strip():

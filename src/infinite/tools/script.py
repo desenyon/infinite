@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 from functools import lru_cache
 
 from ..dsl import Action
-from . import Context, Result, Tool, Toolset, UsageError
+from . import child_env, Context, Result, Tool, Toolset, UsageError
 
 APP_DIRS = ("/Applications", "/System/Applications", "/System/Applications/Utilities",
             "/System/Library/CoreServices", os.path.expanduser("~/Applications"), "/Applications/Utilities")
@@ -174,7 +174,7 @@ def _sdef(a: Action, ctx: Context) -> Result:
 
 def run_osa(script: str, lang: str = "AppleScript", timeout: float = 30) -> tuple[bool, str]:
     try:
-        p = subprocess.run(["osascript", "-l", lang, "-"], input=script, capture_output=True, text=True,
+        p = subprocess.run(env=child_env(), args=["osascript", "-l", lang, "-"], input=script, capture_output=True, text=True,
                            timeout=timeout)
     except subprocess.TimeoutExpired:
         return False, f"timed out after {timeout:.0f}s (the app may be waiting on a dialog)"
@@ -209,7 +209,7 @@ def _osa_cmd(lang: str):
 
 
 def _shortcuts_list(a: Action, ctx: Context) -> Result:
-    p = subprocess.run(["shortcuts", "list"], capture_output=True, text=True, timeout=20)
+    p = subprocess.run(env=child_env(), args=["shortcuts", "list"], capture_output=True, text=True, timeout=20)
     names = [n for n in p.stdout.splitlines() if n.strip()]
     if a.args:
         pat = " ".join(a.args).lower()
@@ -224,7 +224,7 @@ def _shortcuts_run(a: Action, ctx: Context) -> Result:
     name = a.argstr.strip().strip("'\"") if a.body is None else a.argstr.split("<<")[0].strip().strip("'\"")
     cmd = ["shortcuts", "run", name, "--output-path", "-"]
     try:
-        p = subprocess.run(cmd, input=a.body or "", capture_output=True, text=True, timeout=120)
+        p = subprocess.run(env=child_env(), args=cmd, input=a.body or "", capture_output=True, text=True, timeout=120)
     except subprocess.TimeoutExpired:
         return Result("shortcut timed out after 120s", ok=False)
     out = (p.stdout or "").strip() or (p.stderr or "").strip() or "(ok)"
@@ -233,14 +233,14 @@ def _shortcuts_run(a: Action, ctx: Context) -> Result:
 
 
 def _clip(a: Action, ctx: Context) -> Result:
-    p = subprocess.run(["pbpaste"], capture_output=True, text=True, timeout=5)
+    p = subprocess.run(env=child_env(), args=["pbpaste"], capture_output=True, text=True, timeout=5)
     text, raw = ctx.fit(p.stdout or "(clipboard is empty or not text)")
     return Result(text, raw_tokens=raw, observe=True)
 
 
 def _clip_set(a: Action, ctx: Context) -> Result:
     data = a.body if a.body is not None else a.argstr
-    subprocess.run(["pbcopy"], input=data, text=True, timeout=5, check=True)
+    subprocess.run(env=child_env(), args=["pbcopy"], input=data, text=True, timeout=5, check=True)
     return Result(f"copied {len(data)} chars")
 
 

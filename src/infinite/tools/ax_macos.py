@@ -208,6 +208,7 @@ class Walk:
     match: str | None = None  # find mode: only emit lines containing this
     max_chars: int = 6000  # token budget expressed in chars (~3.6 chars/token)
     chars: int = 0
+    visits: int = 0
 
     def node(self, el, key: str, depth: int, indent: int, a: dict | None = None, parent_label: str = ""):
         # Web/Electron DOMs nest dozens of unlabeled wrappers: limit *visible* depth, not raw depth.
@@ -216,6 +217,7 @@ class Walk:
         if self.count >= self.max_nodes or self.chars >= self.max_chars:
             self.truncated += 1  # stop descending: walking hidden subtrees costs IPC per node
             return
+        self.visits += 1
         a = a if a is not None else _attrs(el)
         role = a.get("AXRole", "")
         if role in SKIP:
@@ -232,7 +234,10 @@ class Walk:
                 self.chars += len(line) + 1
         seen: dict[str, int] = {}
         for child in a.get("AXChildren") or []:
-            ca = _attrs(child)  # fetched once, passed down
+            if self.visits >= max(128, self.max_nodes * 4) or self.count >= self.max_nodes or self.chars >= self.max_chars:
+                self.truncated += 1
+                break
+            ca = _attrs(child)
             base = f"{ca.get('AXRole', '?')}:{_label(ca)[:60]}"
             i = seen.get(base, 0)
             seen[base] = i + 1
@@ -510,9 +515,12 @@ def _find(a: Action, ctx: Context) -> Result:
 
 
 def _after(ctx: Context, app: str, delay: float = 0.35) -> str:
-    time.sleep(delay)
+    until = time.monotonic() + delay
     try:
         text, _ = _observe(ctx, app)
+        while text.endswith("(no change)") and time.monotonic() < until and not ctx.cancelled():
+            time.sleep(0.04)
+            text, _ = _observe(ctx, app)
         return "\n" + text
     except Exception as e:
         return f"\n(observe failed: {e})"
@@ -539,11 +547,12 @@ def _set(a: Action, ctx: Context) -> Result:
     text = a.argstr.split(None, 1)[1]
     if len(a.args) == 2:
         text = a.args[1]
-    AS.AXUIElementSetAttributeValue(el, "AXFocused", True)
     err = AS.AXUIElementSetAttributeValue(el, "AXValue", text)
     if err != 0:
         return Result(f"set failed (AX error {err}); try `ax focus {a.args[0]}` then `ax type`", ok=False)
-    return Result(f"set{_after(ctx, app, 0.15)}", replay=f"ax set @{key} {_q(text)}")
+    if _get(el, "AXValue") != text:
+        return Result("set uncertain, inspect current value", ok=False)
+    return Result(f"set{_after(ctx, app, 0.15)}", verified=True)
 
 
 def _q(s: str) -> str:

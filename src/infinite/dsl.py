@@ -124,3 +124,33 @@ def parse(text: str, commands: set[str]) -> Parsed:
             continue
         actions.append(Action(head, _split(rest), rest.strip(), body, "\n".join(raw)))
     return Parsed(actions, notes)
+
+
+class StreamParser:
+    """Parse completed records only once."""
+
+    def __init__(self, commands):
+        self.commands = commands
+        self.pending = ""
+        self.block = []
+        self.tag = None
+
+    def feed(self, chunk):
+        lines = (self.pending + chunk).split("\n")
+        self.pending = lines.pop()
+        actions = []
+        for line in lines:
+            self.block.append(line)
+            if self.tag is not None:
+                closed = line.strip().startswith(chr(96)*3) if self.tag == "" else line.strip() == self.tag
+                if not closed:
+                    continue
+            parsed = parse("\n".join(self.block), self.commands)
+            if parsed.actions and parsed.actions[-1].partial:
+                tag = HEREDOC_RE.search(line.strip())
+                self.tag = tag.group(2) if tag else ""
+                continue
+            self.block.clear()
+            self.tag = None
+            actions.extend(parsed.actions)
+        return actions

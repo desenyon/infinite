@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import tempfile
 
 from .. import tokens
 from ..dsl import Action
@@ -21,39 +22,41 @@ def _read(a: Action, ctx: Context) -> Result:
     if not a.args:
         raise UsageError()
     path = _path(ctx, a.args[0])
+    spec = a.args[1] if len(a.args) > 1 else ""
+    lo, _, hi = spec.partition(":")
+    start, end = max(1, int(lo or 1)), int(hi) if hi else None
+    out, used, i = [], 0, 1
+    budget = ctx.result_budget
+    room = max(1, budget - min(64, budget // 3))
     with open(path, "rb") as f:
-        data = f.read()
-    if b"\x00" in data[:8192]:
-        return Result(f"binary file, {len(data)} bytes", observe=True)
-    lines = data.decode(errors="replace").splitlines()
-    n = len(lines)
-    start, end = 1, None
-    if len(a.args) > 1:
-        spec = a.args[1]
-        lo, _, hi = spec.partition(":")
-        start = max(1, int(lo or 1))
-        end = int(hi) if hi else (None if ":" in spec else start)
-        if ":" not in spec:  # single number: a window starting there
-            end = None
-    out, used, i = [], 0, start
-    limit = end or n
-    while i <= min(limit, n):
-        row = f"{i}|{lines[i - 1]}"
-        c = tokens.count(row) + 1
-        if used + c > ctx.result_budget and out:
-            break
-        out.append(row)
-        used += c
-        i += 1
-    last = i - 1
-    raw = tokens.count("\n".join(lines[start - 1 : limit]))
-    tail = ""
-    if last < min(limit, n):
-        tail = f"\n[lines {start}-{last} of {n}; next: read {a.args[0]} {last + 1}:]"
-    elif start > 1 or last < n:
-        tail = f"\n[{n} lines]"
-    return Result("\n".join(out) + tail if out else f"(empty; {n} lines)", raw_tokens=raw,
-                  stale_key=f"read:{path}:{start}", observe=True)
+        if b"\x00" in f.peek(8192)[:8192]:
+            return Result(f"binary file, {os.fstat(f.fileno()).st_size} bytes", observe=True)
+        while end is None or i <= end:
+            if ctx.cancelled():
+                raise UsageError("cancelled")
+            data = f.readline(65536)
+            if not data:
+                break
+            if i < start:
+                i += int(data.endswith(b"\n"))
+                continue
+            row = f"{i}|" + data.decode(errors="replace").rstrip("\r\n")
+            size = tokens.count(row) + 1
+            if out and used + size > room:
+                out.append(f"[next: read {a.args[0][:100]} {i}:]")
+                break
+            if size > room or (not data.endswith(b"\n") and f.peek(1)):
+                while len(row) > 1 and tokens.count(row) > room:
+                    row = row[:len(row) * 3 // 4]
+                out.append(row + f"… [line {i} truncated, next: read {a.args[0][:100]} {i+1}:]")
+                break
+            out.append(row)
+            used += size
+            i += 1
+    text = "\n".join(out) or "(empty)"
+    while text and tokens.count(text) > budget:
+        text = text[:len(text) * 9 // 10]
+    return Result(text, raw_tokens=tokens.count(text), stale_key=f"read:{path}:{start}", observe=True)
 
 
 def _grep(a: Action, ctx: Context) -> Result:
@@ -110,15 +113,45 @@ def _ls(a: Action, ctx: Context) -> Result:
     return Result(text or "(empty)", raw_tokens=raw, observe=True, stale_key=f"ls:{root}")
 
 
+def _version(path):
+    if not os.path.lexists(path):
+        return None
+    if os.path.islink(path) or not os.path.isfile(path):
+        raise UsageError("write requires a regular file")
+    st = os.stat(path)
+    return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _replace(ctx, path, version, text):
+    data = text.encode()
+    with tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False) as staged:
+        try:
+            staged.write(data)
+            staged.flush()
+            if version:
+                shutil.copymode(path, staged.name)
+            if ctx.cancelled() or _version(path) != version:
+                raise UsageError("cancelled or destination changed")
+            if version:
+                os.replace(staged.name, path)
+            else:
+                os.link(staged.name, path)
+        finally:
+            if os.path.exists(staged.name):
+                os.unlink(staged.name)
+    with open(path, "rb") as f:
+        if f.read(len(data) + 1) != data:
+            raise UsageError("write uncertain, inspect before retrying")
+
+
 def _write(a: Action, ctx: Context) -> Result:
     if not a.args or a.body is None:
         raise UsageError("needs a heredoc body")
     path = _path(ctx, a.args[0])
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     body = a.body if a.body.endswith("\n") else a.body + "\n"
-    with open(path, "w") as f:
-        f.write(body)
-    return Result(f"wrote {a.args[0]} ({body.count(chr(10))} lines)")
+    _replace(ctx, path, _version(path), body)
+    return Result(f"wrote {a.args[0]} ({body.count(chr(10))} lines)", verified=True)
 
 
 def parse_hunks(body: str) -> list[tuple[str, str]]:
@@ -149,7 +182,8 @@ def _edit(a: Action, ctx: Context) -> Result:
     if not a.args or a.body is None:
         raise UsageError("needs a heredoc body")
     path = _path(ctx, a.args[0])
-    with open(path) as f:
+    version = _version(path)
+    with open(path, newline="") as f:
         src = f.read()
     hunks = parse_hunks(a.body)
     added = removed = 0
@@ -165,9 +199,8 @@ def _edit(a: Action, ctx: Context) -> Result:
             src = src.replace(old, new, 1)
         removed += old.count("\n") + bool(old)
         added += new.count("\n") + bool(new)
-    with open(path, "w") as f:
-        f.write(src)
-    return Result(f"edited {a.args[0]}: {len(hunks)} hunk(s)")
+    _replace(ctx, path, version, src)
+    return Result(f"edited {a.args[0]}: {len(hunks)} hunk(s)", verified=True)
 
 
 def toolset() -> Toolset:
