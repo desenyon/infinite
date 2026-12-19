@@ -63,3 +63,25 @@ animations), so it is never set on non-browser apps.
   Server-sent events stream trace lines as they are written (half-written lines are never sent). The
   server binds to 127.0.0.1, checks the Host header (against DNS rebinding), and requires a per-launch
   token on every API call, because the dashboard can start runs that execute shell commands.
+
+
+## Latency work (native app)
+
+Measured on an M-series MacBook running macOS 27.2, as the median of 3 runs.
+
+| Path | Before | After | How |
+|---|---|---|---|
+| `infinite host` spawn → `ready` | 250 ms | 36 ms | `ready` no longer waits for the 204 ms pyobjc import (permissions, httpx and port probes run behind it) |
+| App launch → host spawn | +380 ms (login shell read first) | 0 ms | host starts with the PATH cached from last launch; the shell env is pushed later as an `env` message |
+| First step's observation | 1 model round trip (`ax tree`, then act) | 0 | `glance`: 136 ms AX read of the frontmost app, sent with the task (Finder: 10 tok header, 95 tok outline) |
+| First call TTFT | cold TLS + cache write | warm TLS + cache read | `prepare` on the first keystroke: `Provider.prewarm` (Anthropic 1-token cache write; local servers 1-token load; hosted OpenAI-compatible just opens the connection, since prefix caching needs ≥1024 tok and the prompt is ~940), 240 s keep-alive, providers reused across runs |
+| Idle compositing | one full-screen window per display, always ordered in | none | overlay windows are ordered in only while a target is shown |
+
+Prewarm economics (Sonnet 5.5, 5m TTL): without it, step 1 writes system + task. With it, the
+warm-up writes system and step 1 reads it at 0.05× the input rate, plus one output token. The
+cost is the same within rounding. Warm-ups are throttled to one per 240 s per model, and they fire
+on typing, not on opening the panel, so a peek spends nothing.
+
+The glance outline goes in only when the task points at the screen ("this", "selected", "page",
+"tab", "window", or the app's name). Otherwise only the one-line header goes, and the seeded
+snapshot is dropped so the model's first `ax tree` is complete rather than a diff it can't anchor.
