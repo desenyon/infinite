@@ -109,3 +109,20 @@ def test_bounded_discovery_and_recent_handles(tmp_path):
     assert add(0) == "@1" and add(512) == "@513"
     assert "@1" in graph.nodes and "@2" not in graph.nodes
     assert add(1) == "@514"
+
+
+def test_spoken_listing_keeps_paths_exact(tmp_path):
+    from infinite.tools.objects import resolve_request
+
+    (tmp_path / "Case.txt").write_text("one\ntwo")
+    reg = Registry(default_toolsets(), Context(cwd=str(tmp_path)))
+    try:
+        for phrase in ("List files.", "list files", "LIST FILES?"):
+            action = resolve_request(phrase)
+            result = reg.execute(action)
+            assert result.verified and result.data["items"][0]["name"] == "Case.txt"
+            assert run(reg, "object @1 lines").text.startswith("2 lines")
+        assert resolve_request('list files "FoLDer."').args == ["files", "FoLDer."]
+        assert resolve_request("list files.\ncopy a to b") is None
+    finally:
+        reg.close()

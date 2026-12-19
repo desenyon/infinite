@@ -104,3 +104,60 @@ func clockedSpeech() async throws {
         } else { #expect(commands == [.sessions]) }
     }
 }
+
+@MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["INFINITE_STREAM"] != nil
+    && ProcessInfo.processInfo.environment["INFINITE_BIN"] != nil))
+func speechToRealGraph() async throws {
+    guard #available(macOS 26, *) else { return }
+    let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["INFINITE_STREAM"]!)
+    let suite = UUID().uuidString
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+    let docs = root.appendingPathComponent("docs")
+    try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+    let file = docs.appendingPathComponent("notes.txt")
+    try "one\ntwo".write(to: file, atomically: true, encoding: .utf8)
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    let input = FileInput(file: try AVAudioFile(forReading: folder.appendingPathComponent("files.aiff")))
+    let voice = Voice(defaults: defaults) { input }
+    let host = HostProcess()
+    defer {
+        voice.shutdown()
+        host.stop()
+        defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: root)
+    }
+    var ready = false, calls = 0, answers = [String](), verified = [Bool]()
+    var idle = 0
+    host.onMessage = { m in
+        switch m.str("type") {
+        case "ready": ready = true
+        case "step": calls += 1
+        case "result": verified.append(m.bool("verified"))
+        case "finish": answers.append(m.str("answer"))
+        case "idle": idle += 1
+        default: break
+        }
+    }
+    try host.start(environment: ["HOME": root.path, "INFINITE_HOME": root.path])
+    for _ in 0..<100 where !ready { try await Task.sleep(for: .milliseconds(50)) }
+    try #require(ready)
+    func send(_ task: String, follow: Bool) {
+        host.send(["type": "start", "mode": "confirm", "provider": "native",
+                   "cwd": docs.path, "task": task, "follow_up": follow])
+    }
+    voice.onCommand = { _, text in
+        if case let .request(task) = SpokenAction(text) { send(task, follow: false) }
+    }
+    voice.setEnabled(true)
+    for _ in 0..<220 where idle < 1 { try await Task.sleep(for: .milliseconds(50)) }
+    try #require(answers.first?.contains("@1 \"notes.txt\"") == true)
+    send("object @1 lines", follow: true)
+    for _ in 0..<100 where idle < 2 { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(answers.last?.hasPrefix("2 lines") == true)
+    try "changed".write(to: file, atomically: true, encoding: .utf8)
+    send("object @1 lines", follow: true)
+    for _ in 0..<100 where idle < 3 { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(answers.last?.contains("source changed") == true)
+    #expect(verified == [true, true, false])
+    #expect(calls == 0)
+}

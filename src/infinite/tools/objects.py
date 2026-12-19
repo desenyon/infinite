@@ -247,6 +247,10 @@ def resolve_request(task: str) -> Action | None:
     path = r'(?:"[^"\n]+"|[\w./~@+-]+)'
     if "\n" in task:
         return None
+    # Spoken requests often include sentence case and terminal punctuation.
+    # Limit normalization to the no-argument read, preserving all path bytes.
+    if task.casefold() in ("list files.", "list files", "list files?"):
+        return Action("objects", ["files"], "files", raw="objects files")
     for cmd, pattern in [
         ("objects", rf"list (files)(?: ({path}))?"),
         ("objects", r'find (notes|reminders) ([\w .-]+)'),
