@@ -22,8 +22,7 @@ struct PanelView: View {
     var body: some View {
         VStack(spacing: 0) {
             InputBar(model: model, focused: $inputFocused)
-            ActivityLine(active: model.isRunning && !model.needsUser,
-                         color: model.needsUser ? Theme.warn : .white)
+            Hairline()
             if showsBody {
                 BodyView(model: model, replyFocused: $replyFocused)
                     .transition(.opacity)
@@ -46,7 +45,7 @@ struct PanelView: View {
     }
 
     private var showsBody: Bool {
-        model.hasRun || !model.recent.isEmpty || model.showsAXBanner || model.error != nil
+        model.hasRun || model.showHistory || model.error != nil
             || model.hostState != .ready || model.loginPending != nil
     }
 }
@@ -59,8 +58,7 @@ private struct InputBar: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            Glyph(active: model.isRunning || model.listening, size: 24, level: model.micLevel,
-                  color: model.listening ? Theme.err : model.needsUser ? Theme.warn : .white)
+            Astra(active: model.isRunning && !model.needsUser).frame(width: 34, height: 24)
             ZStack(alignment: .leading) {
                 if model.draft.isEmpty {
                     Text(placeholder)
@@ -93,6 +91,15 @@ private struct InputBar: View {
                 .keyboardShortcut(".", modifiers: .command)
                 .transition(.opacity.combined(with: .scale(scale: 0.94)))
             } else {
+                if !model.hasRun {
+                    Button { model.showHistory.toggle() } label: {
+                        Image(systemName: "clock.arrow.circlepath").font(.system(size: 15))
+                            .foregroundStyle(model.showHistory ? Theme.text : Theme.dim)
+                            .frame(width: 28, height: 30).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).keyboardShortcut("r", modifiers: .command)
+                    .accessibilityLabel("Recent tasks and examples").help("Recent tasks and examples (⌘ R)")
+                }
                 MicButton(model: model).transition(.opacity.combined(with: .scale(scale: 0.94)))
             }
         }
@@ -108,7 +115,7 @@ private struct InputBar: View {
         case .starting: return "Starting…"
         case .failed: return "Agent unavailable"
         case .ready:
-            if model.canFollowUp { return "Follow up" }
+            if model.canFollowUp && !model.lastWasVoice { return "Follow up" }
             return "What should I do?"
         }
     }
@@ -124,7 +131,7 @@ private struct MicButton: View {
                 Circle().fill(model.listening ? Theme.err.opacity(0.18) : Color.white.opacity(hover.wrappedValue ? 0.1 : 0.05))
                 Circle().stroke(Theme.hair, lineWidth: 0.8)
                 if model.listening {
-                    Bars(level: model.micLevel).frame(width: 14, height: 14)
+                    Image(systemName: "checkmark").foregroundStyle(Theme.text)
                 } else {
                     Image(systemName: "mic").font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(hover.wrappedValue ? Theme.text : Theme.dim)
@@ -136,22 +143,6 @@ private struct MicButton: View {
         .onHover { hover.wrappedValue = $0 }
         .animation(Theme.quick, value: hover.wrappedValue)
         .help("Dictate (hold ⌥Space anywhere)")
-    }
-}
-
-private struct Bars: View {
-    var level: Double
-    var body: some View {
-        TimelineView(.animation) { tl in
-            let t = tl.date.timeIntervalSinceReferenceDate
-            HStack(spacing: 2) {
-                ForEach(0..<4, id: \.self) { i in
-                    let wobble = 0.35 + 0.65 * abs(sin(t * 7 + Double(i) * 1.3))
-                    Capsule().fill(Theme.err)
-                        .frame(width: 2, height: max(3, 14 * min(1, 0.25 + level * 1.6) * wobble))
-                }
-            }
-        }
     }
 }
 
@@ -169,7 +160,7 @@ private struct BodyView: View {
                     Banners(model: model)
                     if model.hasRun {
                         RunView(model: model, replyFocused: replyFocused)
-                    } else {
+                    } else if model.showHistory {
                         IdleView(model: model)
                     }
                     Color.clear.frame(height: 1).id("bottom")
@@ -204,7 +195,7 @@ private struct Banners: View {
                     Spinner(size: 12)
                 }
             }
-            if model.hostState == .ready && model.showsAXBanner {
+            if model.hostState == .ready && model.showsAXBanner && (model.showHistory || model.hasRun) {
                 Banner(icon: "hand.raised", color: Theme.warn, title: "Allow Accessibility to work inside apps",
                        detail: "Infinite reads apps as compact text — no screenshots, no cursor takeover.") {
                     Button("Later") { model.axBannerDismissed = true }.buttonStyle(GlassButtonStyle())
@@ -305,8 +296,8 @@ private struct SectionLabel: View {
     let text: String
     init(_ text: String) { self.text = text }
     var body: some View {
-        Text(text.uppercased())
-            .font(.system(size: 10, weight: .semibold)).tracking(1.1).foregroundStyle(Theme.faint)
+        Text(text)
+            .font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.dim)
     }
 }
 
@@ -800,7 +791,7 @@ private struct FinalCard: View {
                 VStack(alignment: .trailing, spacing: 6) {
                     Button("New") { model.clearRun() }.buttonStyle(GlassButtonStyle())
                         .keyboardShortcut("n", modifiers: .command)
-                    if model.canFollowUp {
+                    if model.canFollowUp && !model.lastWasVoice {
                         HStack(spacing: 4) { Keycap(text: "⏎"); Text("follow up") }
                             .font(.system(size: 10.5)).foregroundStyle(Theme.faint)
                     }
@@ -845,12 +836,8 @@ private struct FooterBar: View {
             if model.hasRun {
                 TokenMeter(model: model).transition(.opacity)
             } else {
-                HStack(spacing: 5) {
-                    Keycap(text: "⏎"); Text("run")
-                    Keycap(text: "esc").padding(.leading, 8); Text("hide")
-                    Keycap(text: "⌥ Space").padding(.leading, 8); Text("hold to talk")
-                }
-                .font(.system(size: 11)).foregroundStyle(Theme.faint)
+                Text("Hold ⌥ Space to talk")
+                    .font(.system(size: 12)).foregroundStyle(Theme.faint)
                 .transition(.opacity)
             }
         }

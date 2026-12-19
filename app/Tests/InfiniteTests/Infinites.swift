@@ -62,8 +62,8 @@ private class FakeWindow {
     if let output = ProcessInfo.processInfo.environment["INFINITE_RENDER_NOTCH"] {
         let notch = NotchController(workspace: group, open: { _ in }, create: {})
         notch.expand()
-        let view = NSHostingView(rootView: NotchView(notch: notch).frame(width: 428, height: 302))
-        view.frame = CGRect(x: 0, y: 0, width: 428, height: 302)
+        let view = NSHostingView(rootView: NotchView(notch: notch).frame(width: notch.size.width, height: notch.size.height))
+        view.frame = CGRect(x: 0, y: 0, width: notch.size.width, height: notch.size.height)
         view.layoutSubtreeIfNeeded()
         let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
         view.cacheDisplay(in: view.bounds, to: rep)

@@ -4,6 +4,7 @@ import SwiftUI
 
 @MainActor @Observable
 final class NotchController {
+    let voice = Voice.shared
     let workspace: Infinites
     let open: (InfiniteSession) -> Void
     let create: () -> Void
@@ -36,14 +37,31 @@ final class NotchController {
         }
     }
 
+    var size: CGSize {
+        if voice.visible { return CGSize(width: 420, height: voice.notice == nil ? 200 : 80) }
+        if !expanded { return CGSize(width: 188, height: 28) }
+        return CGSize(width: 448, height: picker == nil ? 110 + 64 * min(5, workspace.sessions.count) : 378)
+    }
+
+    private var target = NSRect.zero
+
     func position() {
         guard let screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 }) ?? NSScreen.main else { return }
-        let size = expanded ? CGSize(width: 428, height: picker == nil ?
-            110 + 64 * min(5, workspace.sessions.count) : 378) : CGSize(width: 224, height: 27)
         let y = screen.frame.maxY - screen.safeAreaInsets.top
         let top = screen.safeAreaInsets.top > 0 ? y : min(y, screen.visibleFrame.maxY)
-        panel.setFrame(CGRect(x: (screen.frame.midX - size.width / 2).rounded(), y: top - size.height,
-                              width: size.width, height: size.height), display: true)
+        let frame = CGRect(x: (screen.frame.midX - size.width / 2).rounded(), y: top - size.height,
+                           width: size.width, height: size.height)
+        guard target != frame else { return }
+        target = frame
+        guard panel.isVisible, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            panel.setFrame(frame, display: true)
+            return
+        }
+        NSAnimationContext.runAnimationGroup { animation in
+            animation.duration = frame.height > panel.frame.height ? 0.32 : 0.22
+            animation.timingFunction = CAMediaTimingFunction(controlPoints: 0.19, 0.92, 0.28, 1)
+            panel.animator().setFrame(frame, display: true)
+        }
     }
 
     func expand() {
@@ -105,10 +123,10 @@ final class NotchController {
     }
 }
 
-private struct Lip: Shape {
+struct Lip: Shape {
     func path(in rect: CGRect) -> Path {
         let w = rect.width, h = rect.height
-        let r = min(23, h * 0.48)
+        let r = min(28, h * 0.48)
         var p = Path()
         p.move(to: .zero)
         p.addQuadCurve(to: CGPoint(x: 8, y: 8), control: CGPoint(x: 8, y: 0))
@@ -130,9 +148,11 @@ struct NotchView: View {
     private var group: Infinites { notch.workspace }
     private var tint: Color { group.waiting > 0 ? Theme.warn : Color(hex: 0xA9C7FF) }
 
-    var body: some View {
+var body: some View {
         Group {
-            if !notch.expanded {
+            if notch.voice.visible {
+                VoiceSurface(voice: notch.voice, session: group.selected)
+            } else if !notch.expanded {
                 compact
             } else if let session = notch.picker {
                 picker(session)
@@ -140,117 +160,134 @@ struct NotchView: View {
                 roster
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Lip().fill(Color.black).overlay(Lip().stroke(Color.white.opacity(0.12), lineWidth: 0.75)))
+        .frame(width: notch.size.width, height: notch.size.height)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(.black)
+        .clipShape(Lip())
         .foregroundStyle(Theme.text)
         .environment(\.colorScheme, .dark)
         .buttonStyle(.plain)
-        .animation(reduce ? nil : Theme.quick, value: notch.expanded)
+        .animation(reduce ? nil : .easeOut(duration: 0.19), value: notch.expanded)
+        .animation(reduce ? nil : .easeOut(duration: 0.22), value: notch.voice.visible)
         .onChange(of: group.sessions.count) { notch.position() }
     }
 
     private var compact: some View {
-        Button { notch.expand() } label: {
+        let voice = notch.voice
+        return Button { notch.expand() } label: {
             HStack(spacing: 8) {
-                Image(systemName: "infinity").font(.system(size: 15, weight: .semibold))
-                if group.waiting > 0 {
-                    Text("\(group.waiting) waiting").foregroundStyle(Theme.warn)
-                } else if group.running > 0 {
-                    Text("\(group.running) working")
-                } else if group.parked > 0 {
-                    Text("\(group.parked) tucked away")
-                } else {
-                    Text(group.sessions.count == 1 ? "Infinite" : "\(group.sessions.count) Infinites")
-                }
-                Spacer(minLength: 0)
-                HStack(spacing: 3) {
-                    ForEach(group.sessions.prefix(5)) { session in
-                        Capsule().fill(signal(session)).frame(width: session === group.selected ? 12 : 5, height: 5)
+                Astra(active: group.running > group.waiting).frame(width: 24, height: 16)
+                Group {
+                    if group.waiting > 0 {
+                        Text("\(group.waiting) waiting").foregroundStyle(Theme.warn)
+                    } else if group.running > 0 {
+                        Text("\(group.running) working")
+                    } else if group.parked > 0 {
+                        Text("\(group.parked) tucked away")
+                    } else if group.sessions.count > 1 {
+                        Text("\(group.sessions.count) Infinites")
+                    } else {
+                        Text(voice.armed ? "Hey Infinite" : "Infinite")
                     }
+                }.lineLimit(1).contentTransition(.numericText())
+                if voice.armed {
+                    Image(systemName: "mic.fill").foregroundStyle(ice).accessibilityLabel("Microphone on")
+                } else if voice.preparing {
+                    Image(systemName: "ellipsis").accessibilityLabel("Starting")
+                } else {
+                    Image(systemName: "chevron.down").font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(hover.wrappedValue ? .white : Theme.faint)
+                        .offset(y: hover.wrappedValue && !reduce ? 2 : 0)
                 }
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(hover.wrappedValue ? .white : Theme.faint)
             }
-            .font(.system(size: 11.5, weight: .medium))
-            .padding(.horizontal, 21).frame(maxHeight: .infinity)
-            .contentShape(Rectangle())
+            .font(.system(size: 12, weight: .medium))
+            .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
         }
         .onHover { hover.wrappedValue = $0 }
+        .animation(reduce ? nil : Theme.quick, value: hover.wrappedValue)
         .accessibilityHint("Open Infinites")
     }
 
-    private func signal(_ s: InfiniteSession) -> Color {
-        if s.awaiting { return Theme.warn }
-        if s.model.isRunning { return Color(hex: 0xA9C7FF) }
-        if s.model.phase == .finished { return s.model.status == "done" ? Theme.ok : Theme.err }
-        return s === group.selected ? .white : Theme.ghost
-    }
+    private var ice: Color { Color(hex: 0xA9C7FF) }
 
     private var roster: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 9) {
-                Image(systemName: "infinity").font(.system(size: 21, weight: .medium))
-                Text("Infinites").font(.system(size: 15, weight: .semibold))
+        let voice = notch.voice
+        return VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Astra().frame(width: 32, height: 20)
+                Text("Infinites").font(.system(size: 16, weight: .medium))
                 Spacer()
-                if group.waiting > 0 {
-                    Text("\(group.waiting) waiting").foregroundStyle(tint).font(.system(size: 12, weight: .medium))
-                } else if group.running > 0 {
-                    Text("\(group.running) working").foregroundStyle(tint).font(.system(size: 12, weight: .medium))
-                }
-                icon("chevron.up", "Collapse", notch.collapse)
-            }.frame(height: 48).padding(.horizontal, 8)
-            ScrollView {
-                VStack(spacing: 4) {
-                    ForEach(group.sessions) { session in row(session) }
-                }
-            }.scrollIndicators(.hidden)
-            HStack {
-                Button(action: notch.create) {
-                    Label("New Infinite", systemImage: "plus").font(.system(size: 12.5, weight: .medium))
-                        .frame(height: 30).padding(.horizontal, 12).background(.white.opacity(0.11), in: Capsule())
-                }
-                .disabled(group.selected.model.listening)
-                Spacer()
-                Text("⌥ Space").font(Theme.mono(11)).foregroundStyle(Theme.faint)
+                icon("plus", "New Infinite", notch.create)
                 icon("gearshape", "Settings") {
                     notch.collapse()
                     group.selected.model.onOpenSettings()
                 }
-            }.frame(height: 54).padding(.horizontal, 6)
-        }.padding(.horizontal, 19).padding(.bottom, 8)
+                icon("chevron.up", "Collapse", notch.collapse)
+            }.frame(height: 52)
+            Hairline()
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(group.sessions) { session in row(session) }
+                }
+            }.scrollIndicators(.hidden)
+            Hairline()
+            HStack(spacing: 14) {
+                Button { voice.begin(.speak) } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "waveform").foregroundStyle(ice)
+                        Text("Speak")
+                    }.frame(height: 36).contentShape(Rectangle())
+                }.help("Speak a command now")
+                Button { notch.open(group.selected) } label: {
+                    Label("Type", systemImage: "keyboard")
+                }.foregroundStyle(Theme.dim).help("Type a command (⌥ Space)")
+                Spacer()
+                Button {
+                    if voice.enabled { voice.setEnabled(false) }
+                    else {
+                        notch.collapse()
+                        group.selected.model.onOpenSettings()
+                    }
+                } label: {
+                    Label(voice.enabled ? "Mute Hey Infinite" : "Set up Hey Infinite",
+                          systemImage: voice.enabled ? "mic.fill" : "mic")
+                }.foregroundStyle(voice.enabled ? ice : Theme.dim)
+            }.font(.system(size: 12.5, weight: .medium)).frame(height: 56)
+        }.padding(.horizontal, 32)
     }
 
     private func row(_ session: InfiniteSession) -> some View {
         let m = session.model
         let shelf = session.shelf
         let selected = session === group.selected
-        return HStack(spacing: 6) {
+        let color = session.awaiting || !shelf.warning.isEmpty ? Theme.warn : m.isRunning ? ice : Theme.dim
+        return HStack(spacing: 8) {
             Button { notch.open(session) } label: {
-                HStack(spacing: 10) {
-                    ZStack {
-                        Circle().stroke(signal(session).opacity(0.32), lineWidth: 1.2)
-                        if m.isRunning && !session.awaiting {
-                            Circle().trim(from: 0.1, to: 0.75).stroke(signal(session), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                HStack(spacing: 12) {
+                    Text(String(session.number)).font(Theme.mono(12, .medium))
+                        .foregroundStyle(selected ? ice : Theme.faint)
+                        .frame(width: 24, height: 28)
+                        .overlay(alignment: .leading) {
+                            if selected { Capsule().fill(ice).frame(width: 2, height: 20) }
                         }
-                        Text(String(session.number)).font(Theme.mono(12, .semibold)).foregroundStyle(signal(session))
-                    }.frame(width: 30, height: 30)
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 5) {
                         Text(m.runTask.isEmpty ? session.label : m.runTask)
-                            .font(.system(size: 13, weight: .medium)).lineLimit(1)
-                        HStack(spacing: 5) {
-                            Circle().fill(signal(session)).frame(width: 5, height: 5)
-                            Text(shelf.warning.isEmpty ? session.activity : shelf.warning)
-                                .foregroundStyle(shelf.warning.isEmpty ? Theme.dim : Theme.warn).lineLimit(1)
-                            if m.isRunning, let start = m.startedAt {
+                            .font(.system(size: 14, weight: .medium)).lineLimit(1)
+                        HStack(spacing: 6) {
+                            if m.phase == .finished && m.status == "done" {
+                                Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold))
+                            }
+                            Text(shelf.warning.isEmpty ? session.activity : shelf.warning).lineLimit(1)
+                            if m.isRunning, !session.awaiting, let start = m.startedAt {
                                 Text(start, style: .timer).monospacedDigit().foregroundStyle(Theme.faint).fixedSize()
                             }
-                        }.font(.system(size: 11))
+                        }.font(.system(size: 12)).foregroundStyle(color)
                     }
                     Spacer(minLength: 0)
-                }
-                .contentShape(Rectangle())
+                }.contentShape(Rectangle())
             }
             .accessibilityLabel("\(session.label), \(session.activity), \(m.runTask)")
+            .accessibilityAddTraits(selected ? .isSelected : [])
             if !shelf.parked.isEmpty {
                 Button {
                     if session !== group.selected { group.select(session) }
@@ -277,10 +314,9 @@ struct NotchView: View {
                 icon("xmark", "Close \(session.label)") { group.close(session) }
             }
         }
-        .padding(.horizontal, 11).frame(height: 60)
-        .background(.white.opacity(selected ? 0.105 : 0.038), in: RoundedRectangle(cornerRadius: 13))
-        .overlay(alignment: .leading) {
-            if selected { Capsule().fill(signal(session)).frame(width: 2, height: 19) }
+        .frame(height: 64)
+        .overlay(alignment: .bottom) {
+            if session !== group.sessions.last { Hairline().padding(.leading, 36) }
         }
     }
 
@@ -340,5 +376,73 @@ struct NotchView: View {
             Image(systemName: name).font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Theme.dim).frame(width: 25, height: 26).contentShape(Rectangle())
         }.help(label).accessibilityLabel(label)
+    }
+}
+
+struct VoiceSurface: View {
+    let voice: Voice
+    let session: InfiniteSession
+
+    var body: some View {
+        if let notice = voice.notice {
+            HStack(spacing: 12) {
+                Image(systemName: "info.circle").foregroundStyle(Theme.dim)
+                Text(notice).font(.system(size: 13)).lineLimit(3)
+                Spacer(minLength: 0)
+                Button(action: voice.dismissNotice) { Image(systemName: "xmark") }.accessibilityLabel("Dismiss")
+            }.padding(.horizontal, 32)
+        } else {
+            ListeningView(transcript: voice.text, level: voice.level,
+                          title: voice.preparing ? "Starting microphone…" : voice.finishing ? "Finishing…" :
+                            voice.mode == .hold ? "Release to send" : voice.mode == .dictate ? "Dictating" : "Listening",
+                          detail: session.label + "   ·   " + (session.model.selectedProvider?.label ?? "Starting"),
+                          canFinish: !voice.finishing && !voice.preparing, cancel: voice.cancel, finish: voice.finish)
+        }
+    }
+}
+
+struct ListeningView: View {
+    let transcript: String
+    let level: Double
+    let title: String
+    let detail: String
+    let canFinish: Bool
+    var still: Double? = nil
+    let cancel: () -> Void
+    let finish: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduce
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ZStack {
+                Astra(active: true, level: level, still: still)
+                    .frame(width: 196, height: 96)
+                    .transition(reduce ? .opacity : .scale(scale: 0.46, anchor: .top).combined(with: .opacity))
+                HStack {
+                    control("xmark", "Cancel", cancel)
+                    Spacer()
+                    control("checkmark", "Finish speaking", finish)
+                        .foregroundStyle(Color(hex: 0xA9C7FF)).disabled(!canFinish)
+                }
+            }
+            Text(transcript.isEmpty ? title : transcript)
+                .font(.system(size: 18, weight: .medium))
+                .lineSpacing(2).multilineTextAlignment(.center).lineLimit(2).truncationMode(.head)
+                .contentTransition(.opacity)
+                .animation(reduce ? nil : .easeOut(duration: 0.15), value: transcript.isEmpty)
+                .frame(maxWidth: .infinity, minHeight: 48)
+            Text(detail).font(.system(size: 12, weight: .regular))
+                .foregroundStyle(Theme.dim).padding(.top, 8).lineLimit(1)
+        }
+        .padding(.horizontal, 32).padding(.bottom, 12)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func control(_ icon: String, _ name: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 14, weight: .medium))
+                .frame(width: 34, height: 34).background(.white.opacity(0.10), in: Circle())
+                .contentShape(Circle())
+        }.help(name).accessibilityLabel(name)
     }
 }

@@ -62,7 +62,7 @@ struct SettingsView: View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 28) {
                 HStack(spacing: 12) {
-                    Glyph(active: false, size: 26)
+                    Astra().frame(width: 38, height: 24)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Settings").font(.system(size: 20, weight: .semibold)).foregroundStyle(Theme.text)
                         Text("Infinite \(model.version)").font(.system(size: 11.5)).foregroundStyle(Theme.faint)

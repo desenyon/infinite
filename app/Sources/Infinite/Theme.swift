@@ -97,97 +97,13 @@ enum Fmt {
     }
 }
 
-/// The mark: a lemniscate. Idle, a quiet outline. Working, a comet runs the loop with a fading
-/// tail. Listening, the stroke swells with the voice.
-struct Glyph: View {
-    var active: Bool
-    var size: CGFloat = 26
-    var level: Double = 0
-    var color: Color = Theme.accent
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 60, paused: !active)) { tl in
-            let t = tl.date.timeIntervalSinceReferenceDate
-            Canvas { ctx, sz in
-                let loop = Self.loop(in: CGRect(origin: .zero, size: sz).insetBy(dx: 1.5, dy: sz.height * 0.22))
-                let w = max(1.5, sz.width * 0.07) * (1 + min(level, 1) * 0.9)
-                let style = StrokeStyle(lineWidth: w, lineCap: .round, lineJoin: .round)
-                ctx.stroke(loop, with: .color(active ? color.opacity(0.14) : Theme.dim), style: style)
-                guard active else { return }
-                let head = (t * 0.5).truncatingRemainder(dividingBy: 1)
-                let n = 14, len = 0.42
-                for i in 0..<n {  // tail: short segments, each a little fainter
-                    let b = head - len * Double(i) / Double(n)
-                    let o = pow(1 - Double(i) / Double(n), 1.6)
-                    for (x, y) in Self.segments(b, len / Double(n) + 0.004) {
-                        ctx.stroke(loop.trimmedPath(from: x, to: y), with: .color(color.opacity(o)), style: style)
-                    }
-                }
-            }
-        }
-        .frame(width: size, height: size)
-        .accessibilityLabel(active ? "Working" : "Infinite")
-    }
-
-    /// Trim ranges for a segment ending at `head` that may wrap past the start of the closed path.
-    static func segments(_ head: Double, _ len: Double) -> [(Double, Double)] {
-        let h = head < 0 ? head + 1 : head
-        let a = h - len
-        return a >= 0 ? [(a, h)] : [(0, h), (1 + a, 1)]
-    }
-
-    static func loop(in r: CGRect) -> Path {
-        var p = Path()
-        let n = 120
-        for i in 0...n {
-            let th = Double(i) / Double(n) * 2 * .pi
-            let d = 1 + sin(th) * sin(th)
-            let x = r.midX + r.width / 2 * cos(th) / d
-            let y = r.midY + r.height * 1.35 * sin(th) * cos(th) / d
-            i == 0 ? p.move(to: CGPoint(x: x, y: y)) : p.addLine(to: CGPoint(x: x, y: y))
-        }
-        p.closeSubpath()
-        return p
-    }
-}
-
-/// A 1-pt line with a soft highlight sweeping across it: the "working" signal under the input.
-struct ActivityLine: View {
-    var active: Bool
-    var color: Color = .white
-
-    var body: some View {
-        GeometryReader { g in
-            TimelineView(.animation(minimumInterval: 1 / 60, paused: !active)) { tl in
-                let p = (tl.date.timeIntervalSinceReferenceDate / 1.6).truncatingRemainder(dividingBy: 1)
-                ZStack(alignment: .leading) {
-                    Rectangle().fill(Theme.hair)
-                    if active {
-                        Rectangle()
-                            .fill(LinearGradient(stops: [
-                                .init(color: color.opacity(0), location: 0),
-                                .init(color: color.opacity(0.8), location: 0.5),
-                                .init(color: color.opacity(0), location: 1),
-                            ], startPoint: .leading, endPoint: .trailing))
-                            .frame(width: g.size.width * 0.35)
-                            .offset(x: g.size.width * (-0.35 + 1.7 * p))
-                            .transition(.opacity)
-                    }
-                }
-            }
-        }
-        .frame(height: 1)
-        .clipped()
-        .animation(Theme.quick, value: active)
-    }
-}
-
 /// Text that a light band passes over while something is in progress.
 struct Shimmer: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduce
     var active: Bool
 
     func body(content: Content) -> some View {
-        if active {
+        if active && !reduce {
             TimelineView(.animation(minimumInterval: 1 / 60)) { tl in
                 let p = (tl.date.timeIntervalSinceReferenceDate / 1.5).truncatingRemainder(dividingBy: 1)
                 content.overlay {

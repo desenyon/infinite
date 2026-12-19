@@ -39,7 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ note: Notification) {
         notch = NotchController(workspace: workspace, open: { [weak self] session in
             self?.open(session)
-        }, create: { [weak self] in self?.newSession() })
+        }, create: { [weak self] in self?.perform(.create) })
         wireModel(active)
         wireVoice()
         setupStatusItem()

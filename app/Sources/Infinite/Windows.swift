@@ -106,7 +106,7 @@ final class PanelController: NSObject, NSWindowDelegate {
             panel.orderFrontRegardless()
         }
         NSAnimationContext.runAnimationGroup { c in
-            c.duration = 0.22
+            c.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.22
             c.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
             panel.animator().alphaValue = 1
             if let target { panel.animator().setFrame(target, display: true) }
@@ -122,7 +122,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         guard panel.isVisible else { return }
         let f = panel.frame
         NSAnimationContext.runAnimationGroup({ c in
-            c.duration = 0.14
+            c.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.14
             c.timingFunction = CAMediaTimingFunction(name: .easeIn)
             panel.animator().alphaValue = 0
             panel.animator().setFrame(f.offsetBy(dx: 0, dy: -6), display: true)

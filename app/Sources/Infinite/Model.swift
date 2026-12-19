@@ -172,7 +172,7 @@ final class AppModel {
     /// The app the user was in when they summoned the panel (the panel never activates, so it stays frontmost).
     @ObservationIgnored var contextPID: Int32 = 0
     var listening = false
-    var micLevel: Double = 0
+    var showHistory = false
     var provider: String = UserDefaults.standard.string(forKey: "provider") ?? "" {
         didSet { if oldValue != provider { sessionActive = false }; UserDefaults.standard.set(provider, forKey: "provider") }
     }
@@ -300,7 +300,7 @@ final class AppModel {
         screenTrusted = CGPreflightScreenCaptureAccess()
     }
 
-    private var lastWasVoice = false
+    private(set) var lastWasVoice = false
 
     func submit(spoken: String? = nil) {
         let voice = spoken != nil
@@ -325,6 +325,7 @@ final class AppModel {
             turn = 1
         }
         reset()
+        showHistory = false
         runTask = task.isEmpty ? "Demo: investigate last night's incident logs" : task
         phase = .running
         startedAt = Date()
