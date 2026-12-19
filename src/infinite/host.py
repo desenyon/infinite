@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import dataclasses
 import glob
+import heapq
 import itertools
 import json
 import os
@@ -67,12 +68,18 @@ class Host:
         self.agent: Agent | None = None
         self.worker: Turn | None = None
         self.ids = itertools.count(1)
-        self.waits: dict[int, list] = {}  # id -> [Event, allow]
-        self.answer: list = [threading.Event(), ""]
+        self.replies = threading.Condition()
+        self.waits: dict[int, bool | None] = {}  # unanswered until a single valid decision
+        self.desktop_epoch = 0
+        self.asking = False
+        self.answer: str | None = None
         self.provider_cache: dict[tuple, object] = {}  # keeps warm connections across runs
         self.warmed: dict[tuple, float] = {}
         self.prepared: dict | None = None  # registry + glance built while the user types
         self.prep_lock = threading.Lock()
+        self.prep_epoch = 0
+        self.prep_running = False
+        self.prep_pending = None
         self.session_reg: Registry | None = None  # kept alive between turns for follow-ups
 
     # ------------------------------------------------------------ io
@@ -86,8 +93,7 @@ class Host:
                 self.out.flush()
             except (BrokenPipeError, ValueError, OSError):
                 self.closed = True  # the app went away: stop working for nobody
-                if self.agent:
-                    self.agent.cancel.set()
+                self._stop()
 
     @property
     def busy(self) -> bool:
@@ -135,6 +141,7 @@ class Host:
             self.send("login_done", account=name, ok=False, error="Wait for the current task to finish.")
             return
         self.connecting = True
+        self._discard_prepared()
         self.end_session()
 
         def run():
@@ -206,39 +213,59 @@ class Host:
         return perms
 
     # ------------------------------------------------------------ waits
-    def _wait(self, ev: threading.Event) -> bool:
-        while not ev.wait(0.1):
-            if self.agent and self.agent.cancel.is_set():
-                return False
-        return True
+    def _stop(self):
+        with self.replies:
+            if self.agent:
+                self.agent.cancel.set()
+            self.replies.notify_all()
+
+    def _cancelled(self):
+        return self.closed or (self.agent is not None and self.agent.cancel.is_set())
 
     def _wait_for_desktop(self, operation):
         if self.desktop.is_set():
-            return True
+            return not self._cancelled()
         self.send("desktop_wait", operation=operation)
         try:
-            return self._wait(self.desktop)
+            with self.replies:
+                self.replies.wait_for(lambda: self.desktop.is_set() or self._cancelled())
+                return not self._cancelled()
         finally:
             self.send("desktop_wait", operation="")
 
     def _approve(self, command: str, reason: str = "risky") -> bool:
-        i = next(self.ids)
-        ev = threading.Event()
-        self.waits[i] = [ev, False]
+        interactive = reason in {"foreground", "capture", "pointer"}
+        with self.replies:
+            if self._cancelled() or (interactive and not self.desktop.is_set()):
+                return False
+            epoch = self.desktop_epoch
+            i = next(self.ids)
+            self.waits[i] = None
         self.send("approval", id=i, command=command, reason=reason)
-        ok = self._wait(ev) and self.waits[i][1]
-        self.waits.pop(i, None)
+        with self.replies:
+            def revoked():
+                return self._cancelled() or (interactive and self.desktop_epoch != epoch)
+            self.replies.wait_for(lambda: self.waits[i] is not None or revoked())
+            ok = self.waits.pop(i) is True and not revoked()
         self.send("approval_done", id=i, allow=ok)
         return ok
 
+    def _agent_event(self, kind, data):
+        if kind == "ask":
+            # Arm the question before publishing it so an immediate reply is safe.
+            with self.replies:
+                self.asking = True
+                self.answer = None
+        self.send(kind, **data)
+
     def _ask(self, question: str) -> str:
-        # The `ask` event went out before this call; an answer may already be here.
-        got = self._wait(self.answer[0])
-        text = self.answer[1]
-        self.answer = [threading.Event(), ""]
-        if not got:
-            return "(user stopped the task)"
-        return text or "(no answer)"
+        with self.replies:
+            self.replies.wait_for(lambda: self.answer is not None or self._cancelled())
+            self.asking = False
+            text, self.answer = self.answer, None
+            if self._cancelled():
+                return "(user stopped the task)"
+            return text or "(no answer)"
 
     # ------------------------------------------------------------ run
     def _provider(self, msg: dict):
@@ -278,7 +305,7 @@ class Host:
 
     def _registry(self, msg: dict, cwd: str) -> Registry:
         policy = Policy.effective(self.state)
-        yolo = bool(msg.get("yolo"))
+        yolo = msg.get("yolo") is True
 
         def approve(cmd: str) -> bool:
             v = policy.verdict(cmd) if policy else None
@@ -309,54 +336,119 @@ class Host:
         except Exception:
             return None
 
-    def prepare(self, msg: dict):
-        """Called while the user types: build the run's registry, read the frontmost app and warm the
-        model, so pressing Enter goes straight to the first token."""
-        if self.busy or self.connecting:
-            return
+    def _schedule_prepare(self, msg: dict):
+        """At most one background job and the newest queued request per host."""
+        with self.prep_lock:
+            if self.busy or self.connecting or self.closed:
+                return
+            self.prep_pending = (msg, self.prep_epoch)
+            if self.prep_running:
+                return
+            self.prep_running = True
+
+        def drain():
+            while True:
+                with self.prep_lock:
+                    if self.prep_pending is None:
+                        self.prep_running = False
+                        return
+                    request, epoch = self.prep_pending
+                    self.prep_pending = None
+                try:
+                    self.prepare(request, epoch)
+                except Exception as e:
+                    self.send("prewarmed", provider=request.get("provider"), ok=False, error=str(e)[:200])
+
+        threading.Thread(target=drain, daemon=True, name="infinite-prepare").start()
+
+    def _detach_prepared(self):
+        """Invalidate in-flight work without waiting on AX or a local model."""
+        with self.prep_lock:
+            self.prep_epoch += 1
+            self.prep_pending = None
+            old, self.prepared = self.prepared, None
+            return old
+
+    def _discard_prepared(self):
+        old = self._detach_prepared()
+        if old:
+            old["reg"].close()
+
+    def prepare(self, msg: dict, epoch=None):
+        """Build a registry and prewarm local models while the user types."""
+        with self.prep_lock:
+            if epoch is None:
+                epoch = self.prep_epoch
+            if epoch != self.prep_epoch or self.busy or self.connecting or self.closed:
+                return
         cwd = os.path.abspath(os.path.expanduser(msg.get("cwd") or "~"))
         key = (cwd, tuple(self._toolsets(msg)), int(msg.get("context_pid") or 0), self._identity(msg))
         t0 = time.monotonic()
         with self.prep_lock:
+            if epoch != self.prep_epoch:
+                return
             old = self.prepared
-            if old and old["key"] == key and t0 - old["t"] < 20:
-                reg = None
-            else:
-                if old:
-                    old["reg"].close()
-                reg = self._registry(msg, cwd)
-                self.prepared = {"key": key, "reg": reg, "t": t0, "glance": self._glance(reg, key[2])}
-        g = (self.prepared or {}).get("glance")
+            reuse = old and old["key"] == key and t0 - old["t"] < 2
+        if not reuse:
+            reg = self._registry(msg, cwd)
+            try:
+                g = self._glance(reg, key[2])
+                # Only the name is needed for the typing indicator. Read live
+                # AX targets again at submit, never carry an earlier snapshot.
+                reg.ctx.state.pop("ax", None)
+                app = g["app"] if g else None
+            except Exception:
+                reg.close()
+                raise
+            with self.prep_lock:
+                current = epoch == self.prep_epoch
+                if current:
+                    old = self.prepared
+                    self.prepared = {"key": key, "reg": reg, "t": t0, "app": app}
+            if not current:
+                reg.close()
+                return
+            if old:
+                old["reg"].close()
         name = msg.get("provider") or "anthropic"
-        warm = None
-        if name in {"ollama", "lmstudio", "vllm"} and not msg.get("base_url"):
-            wkey = (name, msg.get("model"), msg.get("base_url"), msg.get("cache_ttl", "5m"))
-            ttl = 240 if name == "anthropic" else 60
-            if time.monotonic() - self.warmed.get(wkey, -1e9) > ttl:
-                self.warmed[wkey] = time.monotonic()
-                try:
-                    provider = self._provider(msg)
-                    system = prompts.system((reg or self.prepared["reg"]).prompt_docs())
-                    warm = provider.prewarm(system)
-                except Exception as e:  # warming is best effort
-                    self.warmed.pop(wkey, None)
-                    self.send("prewarmed", provider=name, ok=False, error=str(e)[:200])
-                    return
-        self.send("prewarmed", provider=name, ok=True, ms=round((time.monotonic() - t0) * 1000),
-                  usage=warm, app=g["app"] if g else None)
-
-    def _take_prepared(self, msg: dict, cwd: str) -> tuple[Registry, dict | None] | None:
-        key = (cwd, tuple(self._toolsets(msg)), int(msg.get("context_pid") or 0), self._identity(msg))
+        warm = system = None
         with self.prep_lock:
-            p, self.prepared = self.prepared, None
-        if (p and p["key"] == key and time.monotonic() - p["t"] < 2
-                and p["reg"].ctx.policy == Policy.effective(self.state)
-                and p["reg"].ctx.result_budget == int(msg.get("result_budget", 1200))):
-            p["reg"].ctx.state.pop("ax", None)
-            return p["reg"], None
-        if p:
-            p["reg"].close()
-        return None
+            if epoch != self.prep_epoch:
+                return
+            app = self.prepared["app"]
+            if name in {"ollama", "lmstudio", "vllm"} and not msg.get("base_url"):
+                wkey = (name, msg.get("model"), msg.get("cache_ttl", "5m"))
+                if t0 - self.warmed.get(wkey, -1e9) > 60:
+                    system = prompts.system(self.prepared["reg"].prompt_docs())
+                    self.warmed[wkey] = t0
+        if system is not None:
+            try:
+                warm = self._provider(msg).prewarm(system)
+            except Exception as e:
+                with self.prep_lock:
+                    if self.warmed.get(wkey) == t0:
+                        self.warmed.pop(wkey, None)
+                self.send("prewarmed", provider=name, ok=False, error=str(e)[:200])
+                return
+        if epoch == self.prep_epoch:
+            self.send("prewarmed", provider=name, ok=True, ms=round((time.monotonic() - t0) * 1000),
+                      usage=warm, app=app)
+
+    def _take_prepared(self, msg: dict, cwd: str) -> Registry | None:
+        p = self._detach_prepared()
+        if not p:
+            return None  # voice requests skip prepare and its extra account/policy reads
+        reg = p["reg"]
+        reuse = False
+        try:
+            if time.monotonic() - p["t"] < 2:
+                key = (cwd, tuple(self._toolsets(msg)), int(msg.get("context_pid") or 0), self._identity(msg))
+                reuse = (p["key"] == key and reg.ctx.policy == Policy.effective(self.state)
+                         and reg.ctx.result_budget == int(msg.get("result_budget", 1200)))
+            return reg if reuse else None
+        finally:
+            if not reuse:
+                reg.close()
 
     def _identity(self, msg):
         from . import auth
@@ -372,10 +464,16 @@ class Host:
         return hashlib.sha256(json.dumps(values).encode()).digest()
 
     def start(self, msg: dict):
+        if self.closed:
+            return
         if self.busy or self.connecting:
             self.send("error", message="a task or account change is already running")
             return
-        if msg.get("follow_up") and self.agent and self.agent.session:
+        if msg.get("follow_up"):
+            self._discard_prepared()
+            if not self.agent or not self.agent.session or self.session_reg is None:
+                self.send("error", message="No active conversation. Start a new session.")
+                return
             merged = {**self.config, **msg}
             if self._identity(merged) != self.identity:
                 self.send("error", message="Provider, account, workspace or policy changed. Start a new session.")
@@ -402,21 +500,21 @@ class Host:
             return
         self.end_session()
 
-        self.answer = [threading.Event(), ""]
         hit = self._take_prepared(msg, cwd)
-        reg, g = hit if hit else (self._registry(msg, cwd), None)
-        context = "" if direct or name == "native" else self._context(reg, g, task, msg, name, hit is not None)
+        reg = hit or self._registry(msg, cwd)
+        context = "" if direct or name == "native" else self._context(reg, None, task, msg, name, hit is not None)
         reg.ctx.confirm = msg.get("mode") == "confirm"
 
         policy = reg.ctx.policy
         cap = lambda a, b: b if a is None else a if b is None else min(a, b)
         limits = Limits(max_cost=cap(_num(msg.get("max_cost")), policy.max_cost if policy else None),
                         max_tokens=cap(_num(msg.get("max_tokens"), int), policy.max_tokens if policy else None))
-        max_steps = int(cap(_num(msg.get("max_steps"), int) or 40, policy.max_steps if policy else None))
+        requested_steps = _num(msg.get("max_steps"), int)
+        max_steps = int(cap(40 if requested_steps is None else requested_steps, policy.max_steps if policy else None))
         self.agent = Agent(provider, reg, budget=int(msg.get("budget", 24_000)),
                            max_steps=max_steps, max_output=int(msg.get("max_output", 1024)),
                            macros=MacroStore(os.path.join(self.state, "macros")), state_dir=self.state,
-                           on_event=lambda kind, data: self.send(kind, **data),
+                           on_event=self._agent_event,
                            ask_user=self._ask, cache_ttl=msg.get("cache_ttl", "5m"),
                            cascade=Cascade(strong, after=int(msg.get("escalate_after", 2))) if strong else None,
                            limits=limits)
@@ -447,15 +545,18 @@ class Host:
         if not task:
             self.send("error", message="empty task")
             return
-        self.answer = [threading.Event(), ""]
         reg = self.session_reg
         from .tools.objects import resolve_request
         agent = self.agent
         if agent.base_provider.name == "native" and msg.get("provider") != "native" and not resolve_request(task):
             try:
-                agent.base_provider = agent.provider = self._provider(msg)
+                provider = self._provider(msg)
+                cascade = None
                 if msg.get("cascade"):
-                    agent.cascade = Cascade(self._provider({**msg, "model": msg["cascade"]}))
+                    cascade = Cascade(self._provider({**msg, "model": msg["cascade"]}),
+                                      after=int(msg.get("escalate_after", 2)))
+                agent.base_provider = agent.provider = provider
+                agent.cascade = cascade
             except ValueError as e:
                 self.send("error", message=str(e))
                 return
@@ -503,29 +604,59 @@ class Host:
                 closing.result()
         if self.agent:
             self.agent.session = None
+            if not self.busy:
+                self.agent = None
+                self.config = {}
+                self.identity = None
 
     # ------------------------------------------------------------ history
-    def runs(self, n: int = 12) -> list[dict]:
-        from .ledger import load
-
-        out = []
-        for f in sorted(glob.glob(os.path.join(self.state, "runs", "*.jsonl")))[-n:][::-1]:
+    @staticmethod
+    def _run_edges(path):
+        """The app needs only the first and last record, even for long transcripts."""
+        with open(path, "rb") as stream:
+            start = json.loads(stream.readline())
+            if not isinstance(start, dict) or start.get("type") != "start":
+                raise ValueError("invalid run")
+            offset = stream.tell()
+            length = stream.seek(0, os.SEEK_END)
+            if length <= offset:
+                return start, {}
+            # Read the final line in one small operation for normal answers.
+            # Grow only when the final record is itself unusually large.
+            size = 4096
+            while True:
+                pos = max(offset, length - size)
+                stream.seek(pos)
+                chunk = stream.read(length - pos).rstrip(b"\r\n")
+                boundary = chunk.rfind(b"\n")
+                if boundary >= 0 or pos == offset:
+                    break
+                size *= 2
             try:
-                ev = load(f)
-            except Exception:
+                last = json.loads(chunk[boundary + 1:])
+            except (ValueError, UnicodeError):
+                last = {}  # another host can be writing a partial line
+            return start, last if isinstance(last, dict) and last.get("type") == "end" else {}
+
+    def runs(self, n: int = 12) -> list[dict]:
+        out = []
+        paths = glob.iglob(os.path.join(glob.escape(self.state), "runs", "*.jsonl"))
+        for f in heapq.nlargest(n, paths):
+            try:
+                start, end = self._run_edges(f)
+            except (OSError, ValueError, RecursionError):
                 continue
-            if not ev:
+            u = end.get("usage") or {}
+            if not isinstance(u, dict) or any(not isinstance(u.get(k, 0), int)
+                                               for k in ("input", "cache_read", "cache_write", "output")):
                 continue
-            end = next((e for e in reversed(ev) if e["type"] == "end"), None)
-            start = ev[0]
-            u = (end or {}).get("usage") or {}
             out.append({"id": os.path.basename(f)[:-6], "task": start.get("task", ""),
                         "provider": start.get("provider"), "model": start.get("model"), "t": start.get("t"),
-                        "status": (end or {}).get("status", "running"), "steps": (end or {}).get("steps", 0),
+                        "status": end.get("status", "running"), "steps": end.get("steps", 0),
                         "prompt": sum(u.get(k, 0) for k in ("input", "cache_read", "cache_write")),
                         "cached": u.get("cache_read", 0), "output": u.get("output", 0),
-                        "raw_obs": (end or {}).get("raw_obs", 0), "sent_obs": (end or {}).get("sent_obs", 0),
-                        "cost": (end or {}).get("cost"), "answer": (end or {}).get("answer", "")})
+                        "raw_obs": end.get("raw_obs", 0), "sent_obs": end.get("sent_obs", 0),
+                        "cost": end.get("cost"), "answer": end.get("answer", "")})
         return out
 
     # ------------------------------------------------------------ loop
@@ -535,24 +666,29 @@ class Host:
             self.start(msg)
         elif t == "desktop":
             # Local app signal, never sourced from model output or added to history.
-            if msg.get("available") is True:
-                self.desktop.set()
-            else:
-                self.desktop.clear()
+            with self.replies:
+                if msg.get("available") is True:
+                    self.desktop.set()
+                else:
+                    self.desktop.clear()
+                    self.desktop_epoch += 1
+                self.replies.notify_all()
+            if not self.desktop.is_set():
+                self._discard_prepared()
         elif t == "approve":
-            w = self.waits.get(int(msg.get("id", 0)))
-            if w:
-                w[1] = bool(msg.get("allow"))
-                w[0].set()
+            i = msg.get("id")
+            with self.replies:
+                if type(i) is int and i in self.waits and self.waits[i] is None:
+                    self.waits[i] = msg.get("allow") is True
+                    self.replies.notify_all()
         elif t == "answer":
-            self.answer[1] = str(msg.get("text", ""))
-            self.answer[0].set()
+            with self.replies:
+                if self.asking and self.answer is None and isinstance(msg.get("text"), str):
+                    self.answer = msg["text"]
+                    self.replies.notify_all()
         elif t == "stop":
-            if self.agent:
-                self.agent.cancel.set()
-            for w in list(self.waits.values()):
-                w[0].set()
-            self.answer[0].set()
+            self._stop()
+            self._discard_prepared()
         elif t == "runs":
             self.send("runs", runs=self.runs(int(msg.get("n", 12))))
         elif t == "macros":
@@ -562,14 +698,16 @@ class Host:
         elif t == "providers":
             threading.Thread(target=self._probe_local, daemon=True).start()
         elif t == "prepare":
-            threading.Thread(target=self.prepare, args=(msg,), daemon=True, name="infinite-prepare").start()
+            self._schedule_prepare(msg)
         elif t == "env":
             allowed = {k: str(v) for k, v in (msg.get("vars") or {}).items()
                        if k == "PATH" or k.endswith("_API_KEY") or k.startswith("INFINITE_")}
             if any(os.environ.get(k) != v for k, v in allowed.items()):
                 self.revision += 1
-            os.environ.update(allowed)
-            self.provider_cache.clear()
+                os.environ.update(allowed)
+                self.provider_cache.clear()
+                self._discard_prepared()
+                self.warmed.clear()
             threading.Thread(target=self._probe_local, daemon=True).start()
         elif t == "accounts":
             threading.Thread(target=self.accounts, daemon=True).start()
@@ -584,8 +722,11 @@ class Host:
                     self.send("models", provider="chatgpt", choices=[], error=str(e))
             threading.Thread(target=models, daemon=True).start()
         elif t == "reset":
-            if not self.busy:
-                self.end_session()
+            self._discard_prepared()
+            if self.busy:
+                self.send("session", active=True)
+                return
+            self.end_session()
             self.send("session", active=False)
         elif t == "ping":
             self.send("pong", busy=self.busy)
@@ -598,13 +739,29 @@ class Host:
         self.send("ready", version=__version__, pid=os.getpid(), state=self.state, cwd=os.path.expanduser("~"),
                   providers=self.providers(), platform=sys.platform)
         threading.Thread(target=self._warm_up, daemon=True, name="infinite-warm").start()
+        try:
+            self._read_messages(inp)
+        finally:
+            self.closed = True
+            self._stop()
+            self._discard_prepared()
+            if self.worker:
+                self.worker.join(timeout=3)
+            self.end_session()
+        return 0
+
+    def _read_messages(self, inp):
         for line in inp:
+            if self.closed:
+                break
             line = line.strip()
             if not line:
                 continue
             try:
                 msg = json.loads(line)
-            except json.JSONDecodeError as e:
+                if not isinstance(msg, dict):
+                    raise ValueError("expected a message object")
+            except (ValueError, RecursionError) as e:
                 self.send("error", message=f"bad json: {e}")
                 continue
             if msg.get("type") == "quit":
@@ -613,17 +770,6 @@ class Host:
                 self.handle(msg)
             except Exception as e:
                 self.send("error", message=f"{type(e).__name__}: {e}")
-        if self.agent:
-            self.agent.cancel.set()
-            for w in list(self.waits.values()):
-                w[0].set()
-            self.answer[0].set()
-        if self.worker:
-            self.worker.join(timeout=3)
-        if self.prepared:
-            self.prepared["reg"].close()
-        self.end_session()
-        return 0
 
 
 def _num(v, kind=float):
