@@ -17,6 +17,10 @@ if False:  # typing only
     from ..policy import Policy
 from ..dsl import Action
 
+# Fixed, foreground-only browser operations validate a concrete destination
+# and request their own review before dispatch.
+_NAVIGATION = {"chrome open", "browse"}
+
 
 @dataclass
 class Image:
@@ -225,7 +229,8 @@ class Registry:
                 r"|System Events.*?\b(click|keystroke|key\s*code)\b", action.raw, re.I | re.S):
             return Result("desktop input must go through reviewed native tools", ok=False, denied=True, replay="")
         interactive = (ts.name in {"ax", "screen", "term", "shell"}
-                       or tool.name in {"osa", "jxa", "shortcuts run", "clip", "clip set", "chrome open"}
+                       or tool.name in {"osa", "jxa", "shortcuts run", "clip", "clip set"}
+                       or tool.name in _NAVIGATION
                        or ts.name == "web" and (os.getenv("INFINITE_CDP") or os.getenv("INFINITE_HEADLESS") == "0"))
         if interactive and ctx.wait_for_desktop and not ctx.wait_for_desktop(tool.name):
             return Result("desktop unavailable or stopped", ok=False, denied=True, replay="")
@@ -245,7 +250,7 @@ class Registry:
             if tool.name in {"write", "edit", "copy", "object"}:
                 if verdict and verdict[0] == "confirm":
                     ctx = replace(ctx, confirm=True, policy_review=True)
-            elif tool.name not in {"screen click", "ax key", "ax type", "chrome open"}:
+            elif tool.name not in {"screen click", "ax key", "ax type"} and tool.name not in _NAVIGATION:
                 if focused:
                     ctx.require_review(action.raw, "foreground")
                 elif verdict and verdict[0] == "confirm" and ts.name not in {"shell", "term"}:
@@ -254,7 +259,7 @@ class Registry:
                     ctx.require_review(action.raw, "confirm")
             if ctx.cancelled():
                 return Result("cancelled", ok=False)
-            if tool.name not in {"object", "lines", "copy", "chrome open"}:  # resolved targets emit their own route
+            if tool.name not in {"object", "lines", "copy"} and tool.name not in _NAVIGATION:
                 ctx.signal("route", route=ts.name, operation=tool.name, foreground=focused or tool.name == "screen click")
             if tool.name == "screen fallback" and miss:
                 ctx.state["ax_miss"] = miss
