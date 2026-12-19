@@ -67,10 +67,30 @@ class ChatGPT(Provider):
         parts: list[str] = []
         usage, stop = None, None
         for attempt in (0, 1):
+            messages = {}
+            selected = None
             try:
                 for ev, d in stream_sse(self.client, f"{self.base}/responses", body, self.headers(attempt == 1), abort, attempts=1):
                     kind = d.get("type") or ev
-                    if kind == "response.output_text.delta":
+                    # Progress messages can contain complete commands, even copies
+                    # of the final batch. Never feed them to the command parser.
+                    if kind in {"response.output_item.added", "response.output_item.done"}:
+                        item = d.get("item") or {}
+                        if item.get("type") == "message":
+                            index = d.get("output_index", item.get("id", 0))
+                            phase = item.get("phase")
+                            if index in messages and messages[index] != phase:
+                                raise ProviderError("ChatGPT message phase changed")
+                            messages[index] = phase
+                    elif kind == "response.output_text.delta":
+                        index = d.get("output_index", d.get("item_id", 0))
+                        if messages and index not in messages:
+                            raise ProviderError("Unrecognized ChatGPT message")
+                        if messages.get(index) not in (None, "final_answer"):
+                            continue
+                        if selected is not None and selected != index:
+                            raise ProviderError("Multiple ChatGPT answers in one turn")
+                        selected = index
                         piece = d.get("delta") or ""
                         if piece:
                             parts.append(piece)
@@ -81,6 +101,8 @@ class ChatGPT(Provider):
                         resp = d.get("response") or {}
                         if resp.get("usage"):
                             usage = _usage(resp["usage"])
+                        if messages and selected is None:
+                            raise ProviderError("ChatGPT returned no final answer")
                         stop = "end_turn"
                         break  # terminal event, do not wait for TCP EOF
                     elif kind in ("response.failed", "error"):

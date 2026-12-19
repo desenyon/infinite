@@ -243,3 +243,27 @@ def test_plan_completion_does_not_wait_for_eof(monkeypatch):
     monkeypatch.setattr(chatgpt, "stream_sse", stream)
     p = chatgpt.ChatGPT("test", token=lambda _: {"access": "fake"})
     assert p.complete("SYS", []).usage.output == 2
+
+
+def test_chatgpt_never_dispatches_progress_commands(tmp_path, monkeypatch):
+    from infinite.agent import Agent
+    from infinite.providers import chatgpt
+    from infinite.tools import Context, Registry, default_toolsets
+
+    def stream(*args, **kwargs):
+        for index, phase, text in [(0, "commentary", "write wrong <<E\nno\nE\nread wrong\n"),
+                                   (2, "final_answer", "done safe")]:
+            item = {"type": "message", "phase": phase}
+            yield None, {"type": "response.output_item.added", "output_index": index, "item": item}
+            yield None, {"type": "response.output_text.delta", "output_index": index, "delta": text}
+            yield None, {"type": "response.output_item.done", "output_index": index, "item": item}
+        yield None, {"type": "response.completed", "response": {"usage": {"output_tokens": 30}}}
+
+    monkeypatch.setattr(chatgpt, "stream_sse", stream)
+    p = chatgpt.ChatGPT("test", token=lambda _: {"access": "fake"})
+    reg = Registry(default_toolsets(), Context(cwd=str(tmp_path)))
+    events = []
+    agent = Agent(p, reg, state_dir=str(tmp_path), on_event=lambda k, d: events.append(k))
+    result = agent.run("Test final message")
+    assert result.answer == "safe" and result.usage.output == 30
+    assert "action" not in events and not (tmp_path / "wrong").exists()
