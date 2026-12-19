@@ -9,7 +9,14 @@ function objects(appName, kind, query, target, verb, value) {
         if (target && (row.id !== target.id || row.parent !== target.parent)) return
         if (verb) {
             if (Object.keys(row).some(k => row[k] !== target[k])) throw Error("Object changed")
-            if (verb === "read") return {text: item.plaintext()}
+            if (verb === "read") {
+                const text = item.plaintext()
+                if (item.passwordProtected() || item.id() !== row.id ||
+                        item.container().id() !== row.parent ||
+                        item.modificationDate().getTime() !== row.version)
+                    throw Error("Note changed during read")
+                return {text}
+            }
             if (verb === "rename") item.name = value
             if (verb === "complete") item.completed = true
             if (verb === "move") {
@@ -47,12 +54,13 @@ function objects(appName, kind, query, target, verb, value) {
         const matches = target ? items.whose({id: target.id})() :
             (query ? items.whose({name: {_contains: query}})() : items())
         if (verb && matches.length !== 1) throw Error("Ambiguous object")
-        for (const item of matches.slice(0,51)) {
+        for (const item of matches) {
             if (kind === "notes" && item.passwordProtected()) continue
             const row = {id: item.id(), parent: item.container().id(), name: item.name(),
                          version: item.modificationDate().getTime()}
             if (kind === "reminders") row.completed = item.completed()
             rows.push(accept(row, item))
+            if (rows.length > 50) break
         }
     }
     return rows.filter(Boolean)

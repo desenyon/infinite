@@ -6,11 +6,14 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shlex
 import stat
-import tempfile
+import unicodedata
 from collections import OrderedDict
+from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 
 from ..dsl import Action
@@ -20,6 +23,7 @@ APPS = {"notes": "Notes", "reminders": "Reminders", "events": "Calendar"}
 VERBS = {"files": ("lines", "copy"), "notes": ("read", "rename"),
          "reminders": ("complete",), "events": ("move",)}
 READS = {"read", "lines"}
+CHUNK = 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -30,6 +34,11 @@ class Node:
 
     @property
     def key(self):
+        if self.kind == "files" and "version" in self.row:
+            # A replacement at the same path gets its own capability. An edit
+            # on the original inode can still be refreshed under its old ID.
+            version = self.row["version"]
+            return self.kind, self.row["id"], version[0], version[1]
         return self.kind, self.row["parent"], self.row["id"]
 
 
@@ -42,10 +51,11 @@ class Graph:
         self.sequence = 0
 
     def observe(self, node):
-        ref = self.ids.get(node.key)
+        key = node.key
+        ref = self.ids.get(key)
         if not ref:
             self.sequence += 1
-            ref = self.ids[node.key] = f"@{self.sequence}"
+            ref = self.ids[key] = f"@{self.sequence}"
         else:
             self.nodes.move_to_end(ref)
         self.nodes[ref] = node
@@ -70,10 +80,70 @@ def _file_row(path, name, parent, info):
 
 
 def _file(path):
-    return _file_row(str(path), path.name, str(path.parent), path.stat())
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise UsageError("source must be a regular file")
+    return _file_row(str(path), path.name, str(path.parent), info)
 
 
-def file_op(ctx, node, verb, value):
+def _check(ctx):
+    if ctx.cancelled():
+        raise UsageError("cancelled")
+
+
+def _chunks(ctx, stream):
+    while True:
+        _check(ctx)
+        block = stream.read(CHUNK)
+        if not block:
+            return
+        yield block
+
+
+def _line_count(ctx, stream):
+    count = 0
+    last = b""
+    for block in _chunks(ctx, stream):
+        count += block.count(b"\n")
+        if b"\r" in block:
+            count += block.count(b"\r") - block.count(b"\r\n")
+        if last == b"\r" and block.startswith(b"\n"):
+            count -= 1
+        last = block[-1:]
+    return count + int(last not in (b"", b"\n", b"\r"))
+
+
+@contextmanager
+def _staging(dest, approved):
+    """Bind staging, publication and cleanup to the same directory descriptor."""
+    from .fs import destination
+    if destination(dest) != approved:
+        raise UsageError("destination changed during review")
+    parent_existed = dest.parent.is_dir()
+    if not parent_existed:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+    folder = os.open(dest.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        expected = destination(dest)
+        parent = os.fstat(folder)
+        if (expected[1] != approved[1] or expected[-1] is not None or
+                (parent_existed and approved != expected) or
+                (parent.st_dev, parent.st_ino) != expected[2:4]):
+            raise UsageError("destination changed before staging")
+        name = ".infinite-" + secrets.token_hex(16)
+        fd = os.open(name, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=folder)
+        with os.fdopen(fd, "w+b") as stage:
+            try:
+                yield stage, folder, name, expected
+            finally:
+                # A swapped entry belongs to someone else.
+                if os.path.samestat(os.fstat(stage.fileno()), os.lstat(name, dir_fd=folder)):
+                    os.unlink(name, dir_fd=folder)
+    finally:
+        os.close(folder)
+
+
+def file_op(ctx, node, verb, value, approved=None):
     path = Path(node.row["id"])
     version = node.row["version"]
 
@@ -82,85 +152,138 @@ def file_op(ctx, node, verb, value):
 
     # Validate the actual descriptor before reading. A path-only check can
     # miss a replacement between inspection and open, including a FIFO.
-    info = path.lstat()
+    _check(ctx)
+    try:
+        info = path.lstat()
+    except FileNotFoundError as e:
+        raise UsageError("source missing, refresh objects") from e
     if not stat.S_ISREG(info.st_mode) or _version(info) != version:
         raise UsageError("source changed, refresh objects")
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
         if _version(os.fstat(f.fileno())) != version:
             raise UsageError("source changed, refresh objects")
         if verb == "lines":
-            count = 0
-            last = b""
-            while chunk := f.read(1024 * 1024):
-                if ctx.cancelled():
-                    raise UsageError("cancelled")
-                count += chunk.count(b"\n")
-                last = chunk[-1:]
+            count = _line_count(ctx, f)
             if not unchanged(f):
                 raise UsageError("source changed while counting")
-            return f"{count + int(bool(last) and last != bytes([10]))} lines · {path.name}"
+            return f"{count} lines · {_display(path.name)}"
+        from .fs import destination
         dest = Path(value)
-        if dest.exists() or dest.is_symlink():
-            raise UsageError("destination already exists")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=dest.parent) as stage:
+        with _staging(dest, approved) as (stage, folder, name, expected):
             source = hashlib.sha256()
-            while chunk := f.read(1024 * 1024):
-                if ctx.cancelled():
-                    raise UsageError("cancelled")
+            for chunk in _chunks(ctx, f):
                 source.update(chunk)
                 stage.write(chunk)
             stage.flush()
             stage.seek(0)
-            if hashlib.file_digest(stage, "sha256").digest() != source.digest():
+            written = _version(os.fstat(stage.fileno()))
+            copied = hashlib.sha256()
+            for chunk in _chunks(ctx, stage):
+                copied.update(chunk)
+            if copied.digest() != source.digest():
                 raise UsageError("copy mismatch")
-            if ctx.cancelled() or not unchanged(f):
-                raise UsageError("source changed or cancelled")
-            os.link(stage.name, dest)
-            if not os.path.samefile(stage.name, dest):
+            _check(ctx)
+            if not unchanged(f):
+                raise UsageError("source changed while copying")
+            staged = os.fstat(stage.fileno())
+            if (_version(staged) != written or destination(dest) != expected or
+                    not os.path.samestat(staged, os.lstat(name, dir_fd=folder))):
+                raise UsageError("destination changed while copying")
+            os.link(name, dest.name, src_dir_fd=folder, dst_dir_fd=folder, follow_symlinks=False)
+            if not os.path.samestat(staged, dest.lstat()):
                 raise UncertainEffect("destination changed")
-    return f"Copied {path.name} → {dest} · contents match"
+    return f"Copied {_display(path.name)} → {_display(str(dest))} · contents match"
+
+
+@cache
+def _adapter():
+    return Path(__file__).with_name("objects.js").read_text()
 
 
 def app_rows(kind, query, target=None, verb=None, value=None):
     from . import script
     # A fixed JXA program. Values stay data, never interpolated into script statements.
     args = [APPS[kind], kind, query, target, verb, value]
-    source = Path(__file__).with_name("objects.js").read_text()
-    ok, text = script.run_osa(source + "\nJSON.stringify(objects.apply(null, " + json.dumps(args) + "))",
+    ok, text = script.run_osa(_adapter() + "\nJSON.stringify(objects.apply(null, " + json.dumps(args) + "))",
                               "JavaScript")
     if not ok:
         raise UsageError(text)
     return json.loads(text)
 
 
+def _fold(value):
+    return unicodedata.normalize("NFC", value.casefold())
+
+
+def _files(ctx, args):
+    after = None
+    if len(args) >= 2 and args[-2] == "--after":
+        after = graph(ctx).nodes.get(args[-1])
+        if not after or after.kind != "files":
+            raise UsageError("unknown file handle")
+        args = args[:-2]
+    needle = ""
+    if len(args) >= 2 and args[-2] == "--name":
+        needle = _fold(args[-1])
+        if not needle or "/" in needle:
+            raise UsageError("expected a filename fragment")
+        args = args[:-2]
+    if "--name" in args or "--after" in args:
+        raise UsageError("use [DIR] [--name TEXT] [--after @ID]")
+    folder = Path(ctx.cwd) / Path(" ".join(args) or ".").expanduser()
+    parent = str(folder.resolve())
+    if after and (after.row["parent"] != parent or after.query != needle):
+        raise UsageError("use the same folder and name filter to continue")
+    listing = _version(os.stat(parent))
+    if after and after.row["listing"] != listing:
+        raise UsageError("folder changed, refresh objects")
+    rows = []
+    # Search names before stat. Stop after one extra eligible item and never
+    # retain a live iterator or a directory snapshot between requests.
+    with os.scandir(parent) as files:
+        for i, entry in enumerate(files):
+            if not (i & 63):
+                _check(ctx)
+            if after:
+                if entry.name == after.row["name"]:
+                    if _version(entry.stat(follow_symlinks=False)) != after.row["version"]:
+                        raise UsageError("continuation changed, refresh objects")
+                    after = None
+                continue
+            if entry.name.startswith(".") or (needle and needle not in _fold(entry.name)):
+                continue
+            if not entry.is_file(follow_symlinks=False):
+                continue
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(info.st_mode):
+                row = _file_row(entry.path, entry.name, parent, info)
+                row["listing"] = listing
+                rows.append(row)
+                if len(rows) == 51:
+                    break
+    if after:
+        raise UsageError("continuation missing, refresh objects")
+    if listing != _version(os.stat(parent)):
+        raise UsageError("folder changed during scan, refresh objects")
+    return rows, needle
+
+
 def _list(a, ctx):
     if not a.args or a.args[0] not in VERBS:
         raise UsageError()
     kind, *rest = a.args
-    query = " ".join(rest)
     if kind == "files":
-        folder = Path(ctx.cwd) / Path(query or ".").expanduser()
-        rows = []
-        # pathlib materializes the whole directory on older Python releases.
-        parent = str(folder.resolve())
-        with os.scandir(parent) as files:
-            for entry in files:
-                if entry.name.startswith(".") or not entry.is_file(follow_symlinks=False):
-                    continue
-                try:
-                    info = entry.stat(follow_symlinks=False)
-                except FileNotFoundError:
-                    continue
-                if stat.S_ISREG(info.st_mode):
-                    rows.append(_file_row(entry.path, entry.name, parent, info))
-                    if len(rows) == 51:
-                        break
+        rows, query = _files(ctx, rest)
     else:
+        query = " ".join(rest)
         ctx.app_guard(APPS[kind])
         if kind == "events":
             datetime.date.fromisoformat(query)
         rows = app_rows(kind, query)
+    _check(ctx)
     lines, items = [], []
     index = graph(ctx)
     if rows:
@@ -176,10 +299,14 @@ def _list(a, ctx):
         label = json.encoder.encode_basestring(row["name"])
         detail = row.get("start", "completed" if row.get("completed") else "")
         lines.append(f"{ref} {label} {detail}".rstrip())
-    if len(rows) > 50:
+    data = dict(items=items, more=len(rows) > 50)
+    if data["more"] and kind == "files":
+        data["after"] = items[-1]["ref"]
+        lines.append(f"… --after {data['after']}")
+    elif data["more"]:
         lines.append("… first 50 only")
     return Result("\n".join(lines) or "(no objects)", observe=True, verified=True,
-                  data=dict(items=items, more=len(rows) > 50))
+                  data=data)
 
 
 def app_op(ctx, node, verb, value):
@@ -192,11 +319,16 @@ def app_op(ctx, node, verb, value):
             raise UsageError("missing or ambiguous object")
         return found[0]
 
+    _check(ctx)
+    if verb == "read":
+        found = app_rows(kind, node.query, row, verb)
+        _check(ctx)
+        if len(found) != 1 or "text" not in found[0]:
+            raise UsageError("missing or ambiguous note")
+        return ctx.fit(found[0]["text"])[0]
     before = current()
     if before != row:
         raise UsageError("object changed, refresh objects")
-    if verb == "read":
-        return ctx.fit(app_rows(kind, node.query, row, verb)[0]["text"])[0]
     if verb == "move":
         value = datetime.date.fromisoformat(value).isoformat()
     if ctx.cancelled():
@@ -223,10 +355,19 @@ def _act(a, ctx):
     if len(a.args) < 2:
         raise UsageError()
     ref, verb, *args = a.args
-    node = graph(ctx).nodes.get(ref)
+    nodes = graph(ctx).nodes
+    node = nodes.get(ref)
     if not node or verb not in VERBS[node.kind] or len(args) != int(verb in ("copy", "rename", "move")):
         raise UsageError("refresh objects and use one of the advertised operations")
-    return execute(ctx, node, verb, args[0] if args else None, ref)
+    result = execute(ctx, node, verb, args[0] if args else None, ref)
+    if ref in nodes:
+        nodes.move_to_end(ref)
+    return result
+
+
+def _display(value):
+    # Names and paths are data, including any embedded approval-like lines.
+    return json.dumps(value, ensure_ascii=not value.isprintable())[1:-1]
 
 
 def execute(ctx, node, verb, value, ref=""):
@@ -234,6 +375,7 @@ def execute(ctx, node, verb, value, ref=""):
     if node.kind in APPS:
         ctx.app_guard(source)
     ctx.signal("route", route=source, operation=verb, foreground=False)
+    expected = None
     if verb == "copy":
         from .fs import destination
         dest = Path(ctx.cwd) / Path(value).expanduser()
@@ -250,10 +392,15 @@ def execute(ctx, node, verb, value, ref=""):
             new = datetime.datetime.combine(datetime.date.fromisoformat(value), old.time())
             duration = datetime.timedelta(milliseconds=node.row["duration"])
             detail = f"{old.isoformat()} – {(old+duration).isoformat()}\n→ {new.isoformat()} – {(new+duration).isoformat()}"
-        ctx.require_review(f"{source} {ref} · {verb} {node.row['name']}\n{node.row['parent']}\n{detail}", "object")
-    if verb == "copy" and destination(value) != expected:
-        raise UsageError("destination changed during review")
-    text = (file_op if node.kind == "files" else app_op)(ctx, node, verb, value)
+        else:
+            detail = _display(detail)
+            if expected and expected[1] != expected[0]:
+                detail += "\nResolved destination · " + _display(expected[1])
+        name = _display(node.row["name"])
+        parent = _display(node.row["parent"])
+        ctx.require_review(f"{source} {ref} · {verb} {name}\n{parent}\n{detail}", "object")
+    text = (file_op(ctx, node, verb, value, expected) if node.kind == "files"
+            else app_op(ctx, node, verb, value))
     ctx.signal("evidence", route=source, operation=verb, detail=text if verb != "read" else "Read current note")
     return Result(text, observe=verb in READS, verified=True, replay="")
 
@@ -275,6 +422,11 @@ def resolve_request(task: str) -> Action | None:
     spoken = task.strip().casefold()
     if re.fullmatch(r"(?:list|show)(?: me)?(?: the)? files(?: in (?:this|the current) folder)?[.?]?", spoken):
         return Action("objects", ["files"], "files", raw="objects files")
+    match = re.fullmatch(r'(?:find|list|show) files (?:matching|with) ("[^"/\n]+"|[\w.+-]*[\w+-])(?: in the name)?[.?]?',
+                         task.strip(), re.I)
+    if match:
+        args = ["files", "--name", match[1].strip('"')]
+        return Action("objects", args, shlex.join(args), raw=shlex.join(["objects", *args]))
     # A spoken object number is a session handle, never a list position.
     hit = re.fullmatch(r"(?:count (?:the )?lines in|how many lines (?:are )?in) object "
                        r"(?:number |@|#)?([1-9][0-9]{0,8}|one|two|three|four|five|six|seven|eight|nine|ten)[.?]?", spoken)
@@ -305,8 +457,8 @@ def resolve_request(task: str) -> Action | None:
 
 def toolset():
     return Toolset("objects", "typed, verified operations", [
-        Tool("objects", "objects files [DIR] | notes [TEXT] | reminders [TEXT] | events YYYY-MM-DD",
-             "list live handles and verbs", _list, observe=True),
+        Tool("objects", "objects files [DIR] [--name TEXT] [--after @ID]",
+             "| notes [TEXT] | reminders [TEXT] | events YYYY-MM-DD", _list, observe=True),
         Tool("object", "object @ID VERB [VALUE]", "lines/copy PATH, read/rename TITLE, complete, move YYYY-MM-DD", _act),
         Tool("lines", "lines PATH", "count current file lines", _file_command, observe=True),
         Tool("copy", "copy SOURCE DEST", "verified exclusive copy, destination file or existing directory", _file_command),
