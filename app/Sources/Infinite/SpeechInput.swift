@@ -86,6 +86,7 @@ final class SpeechInput: VoiceInput {
         guard !cancelled else { return }
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.requiresOnDeviceRecognition = true
+        request.contextualStrings = SpeechVocabulary.terms
         request.shouldReportPartialResults = true
         endInput = { request.endAudio() }
         legacy = recognizer.recognitionTask(with: request) { [weak self] result, error in
@@ -183,6 +184,12 @@ final class SpeechConverter: @unchecked Sendable {
     }
 }
 
+/// Fixed local vocabulary. No contacts, window titles or per-user history.
+enum SpeechVocabulary {
+    static let terms = ["pull request", "pull requests", "GitHub", "SwiftUI", "Xcode", "ChatGPT",
+                        "open the notch", "show my sessions", "new Infinite", "switch to Infinite", "pull out"]
+}
+
 @available(macOS 26, *)
 @MainActor final class LocalSpeech {
     private let transcriber: any SpeechModule
@@ -200,7 +207,12 @@ final class SpeechConverter: @unchecked Sendable {
             return LocalSpeech(SpeechTranscriber(locale: locale, preset: .progressiveTranscription))
         }
         if let locale = english(await DictationTranscriber.installedLocales) {
-            return LocalSpeech(DictationTranscriber(locale: locale, preset: .progressiveShortDictation))
+            let speech = LocalSpeech(DictationTranscriber(locale: locale, preset: .progressiveShortDictation))
+            let context = AnalysisContext()
+            context.contextualStrings[.general] = SpeechVocabulary.terms
+            // Unsupported hints must not disable an installed recognizer.
+            try? await speech.analyzer.setContext(context)
+            return speech
         }
         if SpeechTranscriber.isAvailable, let locale = english(await SpeechTranscriber.installedLocales) {
             return LocalSpeech(SpeechTranscriber(locale: locale, preset: .progressiveTranscription))

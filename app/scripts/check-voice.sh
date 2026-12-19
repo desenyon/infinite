@@ -6,10 +6,12 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export INFINITE_AUDIO="$work/clips" INFINITE_STREAM="$work"
 mkdir "$INFINITE_AUDIO"
-for speaker in Samantha Daniel; do
+for speaker in Samantha Daniel Karen; do
     say -v "$speaker" -o "$INFINITE_AUDIO/$speaker.aiff" '[[slnc 450]] Hey Infinite, show my sessions. [[slnc 900]]'
 done
 say -v Samantha -o "$INFINITE_AUDIO/ignore.aiff" '[[slnc 450]] Show my sessions. [[slnc 950]]'
+say -v Daniel -o "$INFINITE_AUDIO/ignore-b.aiff" '[[slnc 450]] Infinite possibilities. [[slnc 950]]'
+say -v Karen -o "$INFINITE_AUDIO/ignore-c.aiff" '[[slnc 450]] They said hey Infinite, open the notch. [[slnc 950]]'
 say -v Samantha -o "$work/continuous.aiff" '[[slnc 450]] Hey Infinite, show my sessions. [[slnc 3300]]'
 say -v Daniel -o "$work/paused.aiff" '[[slnc 450]] Hey Infinite. [[slnc 1200]] Show my sessions. [[slnc 3300]]'
 say -v Samantha -o "$work/ambient.aiff" '[[slnc 400]] I think we should take a break. [[slnc 1800]] Hey Infinite, show my sessions. [[slnc 2000]]'

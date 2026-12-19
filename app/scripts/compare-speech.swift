@@ -15,6 +15,14 @@ let sentences = [
     "Hey Infinite, put the results in a table with the names and dates.",
     "Hey Infinite, show my sessions.",
     "Hey Infinite, compare the totals in these two spreadsheets.",
+    "Hey Infinite, open the notch.",
+    "Hey Infinite, new Infinite.",
+    "Hey Infinite, pull out.",
+    "Hey Infinite, check GitHub for the latest pull requests.",
+    "Hey Infinite, open Xcode and look for SwiftUI errors.",
+    "Hey Infinite, show the ChatGPT settings.",
+    "Hey Infinite, list files.",
+    "Hey Infinite, cancel.",
     "Hey Infinite, make a new folder on my desktop called summer photos."
 ]
 func words(_ text: String) -> [String] {
@@ -49,6 +57,11 @@ if #available(macOS 26, *) {
             let d = DictationTranscriber(locale: locale, preset: .progressiveShortDictation)
             let s = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
             let analyzer = SpeechAnalyzer(modules: i == 0 ? [d] : [s])
+            if i == 0 && CommandLine.arguments.contains("--hint") {
+                let context = AnalysisContext()
+                context.contextualStrings[.general] = ["pull request", "pull requests", "GitHub", "SwiftUI", "Xcode", "ChatGPT", "open the notch", "show my sessions", "new Infinite", "switch to Infinite", "pull out"]
+                try await analyzer.setContext(context)
+            }
             let reader = Task {
                 var result = ""
                 if i == 0 {

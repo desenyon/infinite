@@ -25,6 +25,7 @@ import Testing
     #expect(SpokenAction(gate.text) == .sessions)
     #expect(SpokenAction("Switch to Infinite two.") == .select(2))
     #expect(SpokenAction("stop listening") == .mute)
+    #expect(SpokenAction("Open the notch.") == .sessions)
     #expect(SpokenAction("stop.") == .stop)
     #expect(SpokenAction("yes") == .cancel)
     #expect(SpokenAction("stop at noon") == .request("stop at noon"))
@@ -105,7 +106,7 @@ func localAudioReplay() async throws {
         .filter { $0.pathExtension == "aiff" }.sorted { $0.path < $1.path }
     #expect(!clips.isEmpty)
     for clip in clips {
-        let speech = try #require(await LocalSpeech.installed())
+        let speech = try #require(await LocalSpeech.installed(preferDictation: true))
         let output = try #require(await speech.outputFormat)
         let file = try AVAudioFile(forReading: clip)
         let converter = try SpeechConverter(from: file.processingFormat, to: output)

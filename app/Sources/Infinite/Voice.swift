@@ -64,7 +64,7 @@ enum SpokenAction: Equatable {
         case "", "cancel", "never mind", "nevermind", "yes", "approve", "allow", "confirm", "no": self = .cancel
         case "mute", "stop listening", "turn off hey infinite": self = .mute
         case "stop", "stop task", "stop working": self = .stop
-        case "show sessions", "show my sessions", "show infinites", "open notch": self = .sessions
+        case "show sessions", "show my sessions", "show infinites", "open notch", "open the notch", "show the notch": self = .sessions
         case "new infinite", "start a new infinite": self = .create
         case "pull out", "restore windows": self = .restore
         case "type", "open keyboard": self = .type
