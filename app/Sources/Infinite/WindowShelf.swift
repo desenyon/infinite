@@ -14,6 +14,7 @@ struct ShelfItem: Identifiable {
     let move: (Bool) -> Bool
     // Only cheap AppKit reads belong here. Never poll another app's AX tree on the main thread.
     var released: () -> Bool = { false }
+    var displayName: String? = nil
 
     static func apps() -> [NSRunningApplication] {
         NSWorkspace.shared.runningApplications.filter {
@@ -65,12 +66,60 @@ struct ShelfItem: Identifiable {
         return value
     }
 
+    typealias Display = (name: String, frame: CGRect)
+
+    /// AX and AppKit share global points, including on mixed-scale desktops.
+    /// AX measures down from the primary screen's top, not the focused screen.
+    static func displayName(for frame: CGRect, screens: [Display]) -> String? {
+        guard let primary = screens.first, !frame.isInfinite,
+              frame.minX.isFinite, frame.minY.isFinite, frame.maxX.isFinite, frame.maxY.isFinite,
+              frame.size.width > 0, frame.size.height > 0 else { return nil }
+        let window = CGRect(x: primary.frame.minX + frame.minX, y: primary.frame.maxY - frame.maxY,
+                            width: frame.width, height: frame.height)
+        var largest: CGFloat = 0
+        var name: String?
+        for screen in screens {
+            let overlap = screen.frame.intersection(window)
+            guard !overlap.isEmpty else { continue }
+            let area = overlap.width * overlap.height
+            if area > largest {
+                largest = area
+                name = screen.name
+            }
+        }
+        return name
+    }
+
+    static func windowFrame(position: CFTypeRef, size: CFTypeRef) -> CGRect? {
+        // A batch may return CFNull or an AX error for individual attributes.
+        var point = CGPoint.zero
+        var extent = CGSize.zero
+        guard CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID(),
+              AXValueGetValue(position as! AXValue, .cgPoint, &point),
+              AXValueGetValue(size as! AXValue, .cgSize, &extent) else { return nil }
+        return CGRect(origin: point, size: extent)
+    }
+
+    private static func details(_ window: AXUIElement, screens: [Display]) -> (title: String, display: String?) {
+        // Replace the original title lookup with one round trip for all three attributes.
+        let keys = [kAXTitleAttribute, kAXPositionAttribute, kAXSizeAttribute] as CFArray
+        var results: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(window, keys, [], &results) == .success,
+              let values = results as? [AnyObject], values.count == 3 else {
+            return (attribute(window, kAXTitleAttribute) as? String ?? "", nil)
+        }
+        let frame = windowFrame(position: values[1], size: values[2])
+        return (values[0] as? String ?? "", frame.flatMap { displayName(for: $0, screens: screens) })
+    }
+
     static func windows(of app: NSRunningApplication) -> [Self] {
         guard AXIsProcessTrusted(), owner(app) == .visible else { return [] }
         let pid = app.processIdentifier
         let root = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(root, 0.3)
         let windows = attribute(root, kAXWindowsAttribute) as? [AXUIElement] ?? []
+        guard !windows.isEmpty else { return [] }
+        let screens = onMain { NSScreen.screens.map { ($0.localizedName, $0.frame) } }
         return windows.enumerated().compactMap { index, window in
             AXUIElementSetMessagingTimeout(window, 0.3)
             let key = kAXMinimizedAttribute as CFString
@@ -92,7 +141,7 @@ struct ShelfItem: Identifiable {
                 return minimized ? .parked : .visible
             }
             guard position() == .visible else { return nil }
-            let title = attribute(window, kAXTitleAttribute) as? String ?? ""
+            let (title, display) = details(window, screens: screens)
             return Self(pid: pid, app: app.localizedName ?? "App", name: title.isEmpty ? "Window \(index + 1)" : title,
                         icon: app.icon, position: position, move: { minimize in
                 // The picker can stay open across full-screen switches, manual
@@ -102,7 +151,7 @@ struct ShelfItem: Identifiable {
                 let result = AXUIElementSetAttributeValue(window, key, minimize ? kCFBooleanTrue : kCFBooleanFalse)
                 // A timeout may have applied the change. Keep a handle until verified.
                 return result == .success || result == .cannotComplete
-            }, released: { app.isTerminated })
+            }, released: { app.isTerminated }, displayName: display)
         }
     }
 }
