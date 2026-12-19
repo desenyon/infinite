@@ -46,6 +46,7 @@ def _read(a: Action, ctx: Context) -> Result:
     lo, _, hi = spec.partition(":")
     start, end = max(1, int(lo or 1)), int(hi) if hi else None
     out, used, i = [], 0, 1
+    complete = not spec
     budget = ctx.result_budget
     room = max(1, budget - min(64, budget // 3))
     with open(path, "rb") as f:
@@ -63,9 +64,11 @@ def _read(a: Action, ctx: Context) -> Result:
             row = f"{i}|" + data.decode(errors="replace").rstrip("\r\n")
             size = tokens.count(row) + 1
             if out and used + size > room:
+                complete = False
                 out.append(f"[next: read {a.args[0][:100]} {i}:]")
                 break
             if size > room or (not data.endswith(b"\n") and f.peek(1)):
+                complete = False
                 while len(row) > 1 and tokens.count(row) > room:
                     row = row[:len(row) * 3 // 4]
                 out.append(row + f"… [line {i} truncated, next: read {a.args[0][:100]} {i+1}:]")
@@ -75,8 +78,10 @@ def _read(a: Action, ctx: Context) -> Result:
             i += 1
     text = "\n".join(out) or "(empty)"
     while text and tokens.count(text) > budget:
+        complete = False
         text = text[:len(text) * 9 // 10]
-    return Result(text, raw_tokens=tokens.count(text), stale_key=f"read:{path}:{start}", observe=True)
+    return Result(text, raw_tokens=tokens.count(text), stale_key=f"read:{path}:{start}", observe=True,
+                  data={"complete": complete})
 
 
 def _grep(a: Action, ctx: Context) -> Result:

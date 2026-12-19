@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import queue
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -138,7 +139,7 @@ class Agent:
         return r, Block(index, a.raw, r.text, r.ok, r.images, r.stale_key)
 
     def _step(self, system: str, history: History, commands: set[str], ledger: Ledger,
-              trajectory: list[str]) -> StepOutcome:
+              trajectory: list[str], *, answer_only: bool = False) -> StepOutcome:
         msgs = history.render()
         q: queue.Queue = queue.Queue()
         abort = threading.Event()
@@ -216,11 +217,17 @@ class Agent:
                 first_token = time.monotonic() - t0
             buf += item
             self.emit("delta", {"text": item})
-            if not (final or failed):
+            if not answer_only and not (final or failed):
                 streamed.extend(parser.feed(item))
                 handle(streamed, streaming=True)
 
         assert comp is not None
+        if answer_only:
+            # The response is data. Even syntactically valid tool commands are inert.
+            if comp.stop not in NATURAL_STOPS or comp.stop == "aborted" or not buf.strip():
+                raise ValueError("Missing or incomplete document answer")
+            return StepOutcome(comp, [], [], [], ("done", buf.strip()), "",
+                               time.monotonic() - t0, first_token)
         parsed = dsl.parse(buf, commands)
         actions = parsed.actions
         if not (final or failed):
@@ -314,6 +321,7 @@ class Agent:
         stalls = 0
         from .tools.fs import initial_read
         from .tools.web import initial_open
+        answer_only = False
         seed = None
         if route not in {"demo", "native"}:
             seed = initial_read(task, self.registry.ctx) or initial_open(task)
@@ -336,13 +344,17 @@ class Agent:
                         break
                     history.add_assistant(seed.raw)
                     history.add_results([block])
+                    if (seed.name == "read" and result.data.get("complete")
+                            and re.search(r" and return (?:only|just) [\w ,'-]+[.?]?$", task, re.I)):
+                        answer_only = True
+                        system = prompts.ANSWER
                     ctx_est = history.estimate()
                     why = self.limits.hit(ledger, self.provider, tokens.count(system) + ctx_est + 64,
                                           self.max_output, self.cache_ttl)
                     if why or self.cancel.is_set():
                         status, answer = ("limit", why) if why else ("interrupted", "stopped by user")
                         break
-                out = self._step(system, history, commands, ledger, trajectory)
+                out = self._step(system, history, commands, ledger, trajectory, answer_only=answer_only)
                 ledger.step(out.comp.usage, out.latency, [a.raw for a in out.actions], ctx_est,
                             first_token=out.first_token, stop=out.comp.stop, tail=out.tail)
                 self.emit("step_end", {"n": n, "usage": out.comp.usage, "latency": out.latency, "model": self.provider.model,
