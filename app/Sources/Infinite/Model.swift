@@ -111,6 +111,18 @@ struct ProviderInfo: Identifiable, Equatable {
     let local: Bool
     let keyEnv: String?
     var note: String
+    var account: String? = nil      // chatgpt | openrouter | github: connect instead of pasting a key
+    var subscription = false
+    var connected = false
+}
+
+struct AccountInfo: Identifiable, Equatable {
+    let id: String
+    let label: String
+    let kind: String     // subscription | account
+    let detail: String
+    var connected: Bool
+    var who: String
 }
 
 struct RunSummary: Identifiable, Equatable {
@@ -169,6 +181,10 @@ final class AppModel {
         didSet { UserDefaults.standard.set(workdir, forKey: "workdir") }
     }
     var keyed: Set<String> = Keychain.providersWithKeys()
+    var accounts: [AccountInfo] = []
+    var refused: [String: String] = [:]
+    /// Label of the account whose browser sign-in is in progress.
+    var loginPending: String?
 
     // run
     var phase: Phase = .idle
@@ -242,7 +258,7 @@ final class AppModel {
     }
 
     var defaultProvider: String {
-        for id in ["anthropic", "openai", "openrouter", "ollama", "lmstudio", "vllm"] {
+        for id in ["anthropic", "chatgpt", "openai", "openrouter", "github", "ollama", "lmstudio", "vllm"] {
             if providers.first(where: { $0.id == id })?.ready == true { return id }
         }
         return "demo"
@@ -385,8 +401,25 @@ final class AppModel {
             version = m.str("version")
             setProviders(m["providers"])
             send(["type": "runs", "n": 8])
+            send(["type": "accounts"])
         case "providers":
             setProviders(m["providers"])
+        case "accounts":
+            accounts = ((m["accounts"] as? [JSON]) ?? []).map {
+                AccountInfo(id: $0.str("id"), label: $0.str("label"), kind: $0.str("kind"), detail: $0.str("detail"),
+                            connected: $0.bool("connected"), who: $0.str("who"))
+            }
+            refused = (m["refused"] as? [String: String]) ?? [:]
+        case "login_url":
+            if let url = URL(string: m.str("url")) { NSWorkspace.shared.open(url) }
+        case "login_done":
+            loginPending = nil
+            if m.bool("ok") {
+                let id = m.str("account")
+                if provider.isEmpty || selectedProvider?.ready != true { provider = id }
+            } else {
+                error = m.str("error")
+            }
         case "start":
             runID = m.str("run"); runModel = m.str("model")
             phase = .running
@@ -523,9 +556,21 @@ final class AppModel {
             let hasKey = keyed.contains(id)
             return ProviderInfo(id: id, label: $0.str("label"), model: UserDefaults.standard.string(forKey: "model.\(id)").flatMap { $0.isEmpty ? nil : $0 } ?? $0.str("model"),
                                 ready: $0.bool("ready") || hasKey, local: $0.bool("local"),
-                                keyEnv: $0["key_env"] as? String, note: hasKey ? "" : $0.str("note"))
+                                keyEnv: $0["key_env"] as? String, note: hasKey ? "" : $0.str("note"),
+                                account: $0["account"] as? String, subscription: $0.bool("subscription"),
+                                connected: $0.bool("connected"))
         }
         if provider.isEmpty || !providers.contains(where: { $0.id == provider }) { provider = defaultProvider }
+    }
+
+    func connect(_ account: String) {
+        loginPending = accounts.first { $0.id == account }?.label ?? account.capitalized
+        error = nil
+        send(["type": "login", "account": account])
+    }
+
+    func disconnect(_ account: String) {
+        send(["type": "logout", "account": account])
     }
 
     func keysChanged() {

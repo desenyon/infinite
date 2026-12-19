@@ -10,17 +10,21 @@ final class SettingsController {
 
     func show() {
         if window == nil {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 600),
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 700),
                              styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
             w.title = "Infinite Settings"
             w.titlebarAppearsTransparent = true
+            w.titleVisibility = .hidden
+            w.isMovableByWindowBackground = true
             w.isReleasedWhenClosed = false
             w.appearance = NSAppearance(named: .darkAqua)
-            w.contentView = NSHostingView(rootView: SettingsView(model: model, keys: KeyDrafts()))
+            w.backgroundColor = .black
+            w.contentView = NSHostingView(rootView: SettingsView(model: model, drafts: Drafts()))
             w.center()
             window = w
         }
         model.refreshPermissions()
+        model.send(["type": "accounts"])
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }
@@ -28,15 +32,12 @@ final class SettingsController {
 
 @MainActor
 @Observable
-final class KeyDrafts {
-    var values: [String: String] = [:]
+final class Drafts {
+    static let ids = ["anthropic", "chatgpt", "openai", "openrouter", "github", "ollama", "lmstudio", "vllm"]
+    var keys: [String: String] = [:]
     var saved: [String: Bool] = [:]
-    var model: [String: String] = Dictionary(uniqueKeysWithValues: ["anthropic", "openai", "openrouter", "ollama", "lmstudio", "vllm"].map {
-        ($0, UserDefaults.standard.string(forKey: "model.\($0)") ?? "")
-    })
-    var cascade: [String: String] = Dictionary(uniqueKeysWithValues: ["anthropic", "openai", "openrouter", "ollama", "lmstudio", "vllm"].map {
-        ($0, UserDefaults.standard.string(forKey: "cascade.\($0)") ?? "")
-    })
+    var model: [String: String] = Dictionary(uniqueKeysWithValues: ids.map { ($0, UserDefaults.standard.string(forKey: "model.\($0)") ?? "") })
+    var cascade: [String: String] = Dictionary(uniqueKeysWithValues: ids.map { ($0, UserDefaults.standard.string(forKey: "cascade.\($0)") ?? "") })
     var maxCost: String = {
         let v = UserDefaults.standard.double(forKey: "maxCost")
         return v > 0 ? String(format: "%.2f", v) : ""
@@ -45,96 +46,115 @@ final class KeyDrafts {
 
 struct SettingsView: View {
     let model: AppModel
-    let keys: KeyDrafts
+    let drafts: Drafts
+
+    static let strongHint: [String: String] = ["anthropic": "claude-sonnet-5-5", "openai": "gpt-6.1-sol",
+                                                "chatgpt": "gpt-6.1-sol", "openrouter": "anthropic/claude-sonnet-5.5",
+                                                "github": "openai/gpt-5"]
 
     var body: some View {
-        Form {
-            Section {
-                ForEach(model.providers.filter { $0.id != "demo" }) { p in
-                    ProviderRow(p: p, model: model, keys: keys)
-                }
-            } header: {
-                Text("Models")
-            } footer: {
-                Text("Keys are stored in your login Keychain and sent only to the provider you pick. Keys exported in your shell profile are picked up automatically.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-
-            Section {
-                ForEach(model.providers.filter { $0.id != "demo" }) { p in
-                    LabeledContent(p.label) {
-                        TextField("escalate to", text: Binding(get: { keys.cascade[p.id] ?? "" }, set: { v in
-                            keys.cascade[p.id] = v
-                            UserDefaults.standard.set(v.trimmingCharacters(in: .whitespaces), forKey: "cascade.\(p.id)")
-                        }), prompt: Text(Self.strongHint[p.id] ?? "stronger model (optional)"))
-                        .textFieldStyle(.roundedBorder)
-                        .labelsHidden()
-                        .frame(width: 230)
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 28) {
+                HStack(spacing: 12) {
+                    Glyph(active: false, size: 26)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Settings").font(.system(size: 20, weight: .semibold)).foregroundStyle(Theme.text)
+                        Text("Infinite \(model.version)").font(.system(size: 11.5)).foregroundStyle(Theme.faint)
                     }
                 }
-                LabeledContent("Spend cap per run") {
-                    HStack(spacing: 4) {
-                        Text("$").foregroundStyle(.secondary)
-                        TextField("cap", text: Binding(get: { keys.maxCost }, set: { v in
-                            keys.maxCost = v
-                            UserDefaults.standard.set(Double(v.trimmingCharacters(in: .whitespaces)) ?? 0, forKey: "maxCost")
-                        }), prompt: Text("none"))
-                        .textFieldStyle(.roundedBorder)
-                        .labelsHidden()
-                        .frame(width: 80)
+                .padding(.top, 8)
+
+                Group_(title: "Accounts", footer: "Use a plan you already pay for. Tokens stay on this Mac in ~/.infinite/auth.json and only ever go to the service that issued them.") {
+                    ForEach(Array(model.accounts.enumerated()), id: \.element.id) { i, a in
+                        if i > 0 { RowDivider() }
+                        AccountRow(account: a, model: model)
+                    }
+                    if model.accounts.isEmpty {
+                        Row(title: "Loading…", detail: nil) { Spinner(size: 12) }
+                    }
+                    RowDivider()
+                    Row(title: "Claude", detail: model.refused["anthropic"] ?? "Anthropic doesn't allow Claude subscriptions in third-party apps. Add an API key below.") {
+                        Text("API key only").font(.system(size: 11.5)).foregroundStyle(Theme.faint)
                     }
                 }
-            } header: {
-                Text("Efficiency")
-            } footer: {
-                Text("Cascade: runs start on the model above and move to the stronger one only after two stalled steps, keeping their history. The spend cap stops a run before the call that would exceed it. ~/.infinite/policy.toml adds command rules and off-limits apps.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
 
-            Section("Agent") {
-                Picker("Default mode", selection: Binding(get: { model.mode }, set: { model.mode = $0 })) {
-                    Text("Autonomous").tag("auto")
-                    Text("Ask before every change").tag("confirm")
+                Group_(title: "API keys", footer: "Stored in your login Keychain. Keys exported in your shell profile are picked up automatically.") {
+                    ForEach(Array(Keychain.providers.enumerated()), id: \.element) { i, id in
+                        if i > 0 { RowDivider() }
+                        KeyRow(id: id, model: model, drafts: drafts)
+                    }
                 }
-                LabeledContent("Working folder") {
+
+                Group_(title: "Models", footer: "Escalate to: runs start on the first model and move to the second, history intact, only after two stalled steps.") {
                     HStack {
-                        Text((model.workdir as NSString).abbreviatingWithTildeInPath).foregroundStyle(.secondary).lineLimit(1)
-                        Button("Choose…") { chooseFolder() }
+                        Text("").frame(width: 120, alignment: .leading)
+                        Text("Model").frame(maxWidth: .infinity, alignment: .leading)
+                        Text("Escalate to").frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .font(.system(size: 10, weight: .semibold)).tracking(0.8).foregroundStyle(Theme.ghost)
+                    .textCase(.uppercase)
+                    .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 2)
+                    ForEach(model.providers.filter { $0.id != "demo" }) { p in
+                        ModelRow(p: p, drafts: drafts)
+                    }
+                    .padding(.bottom, 4)
+                }
+
+                Group_(title: "Agent", footer: "~/.infinite/policy.toml adds command rules, off-limits apps and per-run limits.") {
+                    Row(title: "Mode", detail: "Auto still asks for risky commands") {
+                        Segmented(options: [("auto", "Auto"), ("confirm", "Confirm")],
+                                  value: Binding(get: { model.mode }, set: { model.mode = $0 }))
+                    }
+                    RowDivider()
+                    Row(title: "Spend cap per run", detail: "Stops before the call that would cross it") {
+                        HStack(spacing: 4) {
+                            Text("$").foregroundStyle(Theme.faint)
+                            Field(text: Binding(get: { drafts.maxCost }, set: { v in
+                                drafts.maxCost = v
+                                UserDefaults.standard.set(Double(v.trimmingCharacters(in: .whitespaces)) ?? 0, forKey: "maxCost")
+                            }), prompt: "none").frame(width: 70)
+                        }
+                    }
+                    RowDivider()
+                    Row(title: "Working folder", detail: (model.workdir as NSString).abbreviatingWithTildeInPath) {
+                        Button("Choose…") { chooseFolder() }.buttonStyle(GlassButtonStyle())
+                    }
+                    RowDivider()
+                    Row(title: "Shortcut", detail: nil) {
+                        HStack(spacing: 6) {
+                            Keycap(text: "⌥ Space")
+                            Text("tap to open · hold to talk").font(.system(size: 11.5)).foregroundStyle(Theme.faint)
+                        }
                     }
                 }
-                LabeledContent("Shortcut") {
-                    Text("⌥Space — tap to open, hold to talk").foregroundStyle(.secondary)
-                }
-                LabeledContent("Backend") {
-                    Text(HostProcess.locate()?.path.replacingOccurrences(of: NSHomeDirectory(), with: "~") ?? "not found")
-                        .font(.system(.body, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                }
-            }
 
-            Section {
-                PermissionRow(title: "Accessibility", detail: "Read and operate apps as text", granted: model.axTrusted) {
-                    model.axBannerDismissed = false
-                    Permissions.requestAccessibility()
+                Group_(title: "Permissions", footer: "Granted to Infinite.app; the agent process inherits them.") {
+                    PermissionRow(title: "Accessibility", detail: "Read and operate apps as text", granted: model.axTrusted) {
+                        model.axBannerDismissed = false
+                        Permissions.requestAccessibility()
+                    }
+                    RowDivider()
+                    PermissionRow(title: "Screen Recording", detail: "OCR fallback for canvases and games (optional)",
+                                  granted: model.screenTrusted) { Permissions.requestScreen() }
                 }
-                PermissionRow(title: "Screen Recording", detail: "OCR fallback for canvases and games (optional)", granted: model.screenTrusted) {
-                    Permissions.requestScreen()
-                }
-            } header: {
-                Text("Permissions")
-            } footer: {
-                Text("Granted to Infinite.app; the agent process inherits them.").font(.caption).foregroundStyle(.secondary)
+
+                Text(HostProcess.locate()?.path.replacingOccurrences(of: NSHomeDirectory(), with: "~") ?? "backend not found")
+                    .font(Theme.mono(10.5)).foregroundStyle(Theme.ghost).lineLimit(1).truncationMode(.middle)
+                    .padding(.bottom, 20)
             }
+            .padding(.horizontal, 28)
+            .padding(.top, 28)
         }
-        .formStyle(.grouped)
-        .frame(width: 560)
-        .frame(minHeight: 560)
+        .frame(width: 620)
+        .frame(minHeight: 640)
+        .background(Color.black)
+        .environment(\.colorScheme, .dark)
+        .tint(.white)
+        .animation(Theme.spring, value: model.accounts)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.refreshPermissions()
         }
     }
-
-    static let strongHint: [String: String] = ["anthropic": "claude-sonnet-5-5", "openai": "gpt-5.2",
-                                                "openrouter": "anthropic/claude-sonnet-5-5"]
 
     private func chooseFolder() {
         let p = NSOpenPanel()
@@ -145,52 +165,234 @@ struct SettingsView: View {
     }
 }
 
-private struct ProviderRow: View {
-    let p: ProviderInfo
-    let model: AppModel
-    let keys: KeyDrafts
+// MARK: - Building blocks
+
+private struct Group_<Content: View>: View {
+    let title: String
+    var footer: String? = nil
+    @ViewBuilder var content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Circle().fill(p.ready ? Color.green : Color.orange).frame(width: 7, height: 7)
-                Text(p.label).fontWeight(.medium)
-                Spacer()
-                TextField("model", text: Binding(get: { keys.model[p.id] ?? "" }, set: { v in
-                    keys.model[p.id] = v
-                    UserDefaults.standard.set(v, forKey: "model.\(p.id)")
-                }), prompt: Text(p.model))
-                .textFieldStyle(.roundedBorder)
-                .labelsHidden()
-                .frame(width: 230)
-            }
-            if Keychain.providers.contains(p.id) {
-                HStack {
-                    SecureField(p.keyEnv ?? "API key", text: Binding(get: { keys.values[p.id] ?? "" }, set: { keys.values[p.id] = $0 }),
-                                prompt: Text(model.keyed.contains(p.id) ? "•••••••• stored in Keychain" : (p.keyEnv ?? "API key")))
-                    .textFieldStyle(.roundedBorder)
-                    .labelsHidden()
-                    Button(keys.saved[p.id] == true ? "Saved" : "Save") {
-                        Keychain.set(p.id, keys.values[p.id])
-                        keys.values[p.id] = ""
-                        keys.saved[p.id] = true
-                        model.keysChanged()
-                    }
-                    .disabled((keys.values[p.id] ?? "").isEmpty)
-                    if model.keyed.contains(p.id) {
-                        Button("Remove") {
-                            Keychain.set(p.id, nil)
-                            keys.saved[p.id] = false
-                            model.keysChanged()
-                        }
-                    }
-                }
-            } else if !p.ready {
-                Text(p.note.isEmpty ? "Not running on this Mac" : p.note.prefix(1).uppercased() + p.note.dropFirst() + " on this Mac")
-                    .font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title.uppercased()).font(.system(size: 10.5, weight: .semibold)).tracking(1.1).foregroundStyle(Theme.faint)
+                .padding(.leading, 2)
+            VStack(alignment: .leading, spacing: 0) { content() }
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.03)))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.hair, lineWidth: 0.8))
+            if let footer {
+                Text(footer).font(.system(size: 11)).foregroundStyle(Theme.faint).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 2)
             }
         }
-        .padding(.vertical, 2)
+    }
+}
+
+private struct RowDivider: View {
+    var body: some View { Rectangle().fill(Theme.hair).frame(height: 1).padding(.leading, 14) }
+}
+
+private struct Row<Trailing: View>: View {
+    let title: String
+    let detail: String?
+    @ViewBuilder var trailing: () -> Trailing
+
+    var body: some View {
+        HStack(spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.text)
+                if let detail, !detail.isEmpty {
+                    Text(detail).font(.system(size: 11.5)).foregroundStyle(Theme.faint).lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 10)
+            trailing()
+        }
+        .padding(.horizontal, 14).padding(.vertical, 11)
+    }
+}
+
+struct Field: View {
+    @Binding var text: String
+    var prompt: String
+    var secure = false
+    private let focus = FocusState<Bool>()
+
+    var body: some View {
+        Group {
+            if secure {
+                SecureField("", text: $text, prompt: Text(prompt).foregroundStyle(Theme.ghost))
+            } else {
+                TextField("", text: $text, prompt: Text(prompt).foregroundStyle(Theme.ghost))
+            }
+        }
+        .textFieldStyle(.plain)
+        .font(.system(size: 12.5))
+        .foregroundStyle(Theme.text)
+        .focused(focus.projectedValue)
+        .padding(.horizontal, 9).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.white.opacity(0.045)))
+        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .stroke(focus.wrappedValue ? Color.white.opacity(0.35) : Theme.hair, lineWidth: 0.8))
+        .animation(Theme.quick, value: focus.wrappedValue)
+    }
+}
+
+private struct Segmented: View {
+    let options: [(String, String)]
+    @Binding var value: String
+    @Namespace private var ns
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(options, id: \.0) { id, label in
+                let on = value == id
+                Button { value = id } label: {
+                    Text(label).font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(on ? Color.black : Theme.dim)
+                        .padding(.horizontal, 12).padding(.vertical, 4)
+                        .background { if on { Capsule().fill(Color.white.opacity(0.92)).matchedGeometryEffect(id: "s", in: ns) } }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2)
+        .background(Capsule().fill(Color.white.opacity(0.05)))
+        .overlay(Capsule().stroke(Theme.hair, lineWidth: 0.8))
+        .animation(Theme.snappy, value: value)
+    }
+}
+
+// MARK: - Rows
+
+private struct AccountRow: View {
+    let account: AccountInfo
+    let model: AppModel
+
+    var body: some View {
+        let pending = model.loginPending == account.label
+        HStack(spacing: 12) {
+            ZStack {
+                Circle().fill(Color.white.opacity(0.05))
+                Circle().stroke(Theme.hair, lineWidth: 0.8)
+                Image(systemName: icon).font(.system(size: 13, weight: .regular)).foregroundStyle(Theme.text)
+            }
+            .frame(width: 32, height: 32)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 7) {
+                    Text(account.label).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.text)
+                    if account.kind == "subscription" {
+                        Text("SUBSCRIPTION").font(.system(size: 8.5, weight: .bold)).tracking(0.8).foregroundStyle(Theme.dim)
+                            .padding(.horizontal, 5).padding(.vertical, 1.5)
+                            .overlay(Capsule().stroke(Theme.hair, lineWidth: 0.8))
+                    }
+                }
+                Group {
+                    if account.connected {
+                        HStack(spacing: 5) {
+                            Circle().fill(Theme.ok).frame(width: 5, height: 5)
+                            Text(account.who.isEmpty ? "Connected" : "Connected as \(account.who)")
+                        }
+                    } else {
+                        Text(account.detail.prefix(1).uppercased() + account.detail.dropFirst())
+                    }
+                }
+                .font(.system(size: 11.5)).foregroundStyle(account.connected ? Theme.dim : Theme.faint)
+            }
+            Spacer(minLength: 10)
+            if pending {
+                HStack(spacing: 7) {
+                    Spinner(size: 11)
+                    Text("Waiting for browser").font(.system(size: 11.5)).foregroundStyle(Theme.dim)
+                }
+                .transition(.opacity)
+            } else if account.connected {
+                Button("Disconnect") { model.disconnect(account.id) }.buttonStyle(GlassButtonStyle()).transition(.opacity)
+            } else {
+                Button("Connect") { model.connect(account.id) }.buttonStyle(GlassButtonStyle(prominent: true)).transition(.opacity)
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 11)
+        .animation(Theme.snappy, value: pending)
+        .animation(Theme.snappy, value: account.connected)
+    }
+
+    private var icon: String {
+        switch account.id {
+        case "chatgpt": return "bubble.left"
+        case "github": return "chevron.left.forwardslash.chevron.right"
+        default: return "point.3.connected.trianglepath.dotted"
+        }
+    }
+}
+
+private struct KeyRow: View {
+    let id: String
+    let model: AppModel
+    let drafts: Drafts
+
+    var body: some View {
+        let p = model.providers.first { $0.id == id }
+        let has = model.keyed.contains(id)
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(p?.label ?? id.capitalized).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.text)
+                HStack(spacing: 5) {
+                    if has { Circle().fill(Theme.ok).frame(width: 5, height: 5) }
+                    Text(has ? "Stored in Keychain" : (p?.ready == true ? "From your shell" : (p?.keyEnv ?? "API key")))
+                }
+                .font(.system(size: 11.5)).foregroundStyle(Theme.faint)
+            }
+            .frame(width: 150, alignment: .leading)
+            Field(text: Binding(get: { drafts.keys[id] ?? "" }, set: { drafts.keys[id] = $0 }),
+                  prompt: has ? "••••••••••••" : "Paste key", secure: true)
+            if !(drafts.keys[id] ?? "").isEmpty {
+                Button("Save") {
+                    Keychain.set(id, drafts.keys[id])
+                    drafts.keys[id] = ""
+                    drafts.saved[id] = true
+                    model.keysChanged()
+                }
+                .buttonStyle(GlassButtonStyle(prominent: true))
+                .transition(.opacity.combined(with: .scale(scale: 0.9)))
+            } else if has {
+                Button("Remove") {
+                    Keychain.set(id, nil)
+                    drafts.saved[id] = false
+                    model.keysChanged()
+                }
+                .buttonStyle(GlassButtonStyle())
+                .transition(.opacity)
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .animation(Theme.snappy, value: drafts.keys[id] ?? "")
+        .animation(Theme.snappy, value: has)
+    }
+}
+
+private struct ModelRow: View {
+    let p: ProviderInfo
+    let drafts: Drafts
+
+    var body: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 7) {
+                Circle().fill(p.ready ? Theme.ok : Theme.ghost).frame(width: 5, height: 5)
+                Text(p.label).font(.system(size: 12.5)).foregroundStyle(p.ready ? Theme.text : Theme.dim).lineLimit(1)
+            }
+            .frame(width: 120, alignment: .leading)
+            Field(text: Binding(get: { drafts.model[p.id] ?? "" }, set: { v in
+                drafts.model[p.id] = v
+                UserDefaults.standard.set(v.trimmingCharacters(in: .whitespaces), forKey: "model.\(p.id)")
+            }), prompt: p.model)
+            Field(text: Binding(get: { drafts.cascade[p.id] ?? "" }, set: { v in
+                drafts.cascade[p.id] = v
+                UserDefaults.standard.set(v.trimmingCharacters(in: .whitespaces), forKey: "cascade.\(p.id)")
+            }), prompt: SettingsView.strongHint[p.id] ?? "optional")
+        }
+        .padding(.horizontal, 14).padding(.vertical, 5)
     }
 }
 
@@ -201,15 +403,16 @@ private struct PermissionRow: View {
     let action: () -> Void
 
     var body: some View {
-        HStack {
-            Image(systemName: granted ? "checkmark.circle.fill" : "circle.dashed")
-                .foregroundStyle(granted ? .green : .secondary)
-            VStack(alignment: .leading) {
-                Text(title)
-                Text(detail).font(.caption).foregroundStyle(.secondary)
+        Row(title: title, detail: detail) {
+            if granted {
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark").font(.system(size: 9.5, weight: .bold))
+                    Text("Granted")
+                }
+                .font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.ok)
+            } else {
+                Button("Grant…", action: action).buttonStyle(GlassButtonStyle(prominent: true))
             }
-            Spacer()
-            if !granted { Button("Grant…", action: action) }
         }
     }
 }

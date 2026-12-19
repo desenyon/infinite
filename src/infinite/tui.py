@@ -18,9 +18,9 @@ from rich.text import Text
 from .ledger import pct_fmt
 from .providers.base import Usage
 
-ACCENT = "#8B9DFF"
-CACHED = "#2DD4BF"
-WRITE = "#A78BFA"
+ACCENT = "#FFFFFF"
+CACHED = "#3DDC97"
+WRITE = "#E6E6E6"
 OUTPUT = "#F5A524"
 OK = "#3DD68C"
 ERR = "#FF6B6B"

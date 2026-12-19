@@ -13,13 +13,13 @@ func glassView<V: View>(_ root: V, radius: CGFloat, material: NSVisualEffectView
     fx.layer?.cornerRadius = radius
     fx.layer?.cornerCurve = .continuous
     fx.layer?.masksToBounds = true
-    fx.layer?.borderWidth = 0.6
-    fx.layer?.borderColor = NSColor.white.withAlphaComponent(0.13).cgColor
+    fx.layer?.borderWidth = 0.7
+    fx.layer?.borderColor = NSColor.white.withAlphaComponent(0.11).cgColor
     fx.appearance = NSAppearance(named: .darkAqua)
 
     let tint = NSView()
     tint.wantsLayer = true
-    tint.layer?.backgroundColor = NSColor(calibratedRed: 0.05, green: 0.055, blue: 0.08, alpha: 0.78).cgColor
+    tint.layer?.backgroundColor = NSColor(calibratedWhite: 0.015, alpha: 0.93).cgColor  // near-black, a breath of depth
     tint.autoresizingMask = [.width, .height]
     fx.addSubview(tint)
 
@@ -89,9 +89,12 @@ final class PanelController: NSObject, NSWindowDelegate {
            front.bundleIdentifier != Bundle.main.bundleIdentifier {
             model.contextPID = front.processIdentifier
         }
+        var target: NSRect?
         if !panel.isVisible {
             topY = nil
-            panel.setFrame(frame(height: lastHeight, on: activeScreen()), display: false)
+            let f = frame(height: lastHeight, on: activeScreen())
+            target = f
+            panel.setFrame(f.offsetBy(dx: 0, dy: -10), display: false)  // rises into place
             panel.alphaValue = 0
         }
         panel.allowKey = key
@@ -103,16 +106,21 @@ final class PanelController: NSObject, NSWindowDelegate {
             panel.orderFrontRegardless()
         }
         NSAnimationContext.runAnimationGroup { c in
-            c.duration = 0.16
+            c.duration = 0.22
+            c.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 1, 0.3, 1)
             panel.animator().alphaValue = 1
+            if let target { panel.animator().setFrame(target, display: true) }
         }
     }
 
     func hide() {
         guard panel.isVisible else { return }
+        let f = panel.frame
         NSAnimationContext.runAnimationGroup({ c in
-            c.duration = 0.12
+            c.duration = 0.14
+            c.timingFunction = CAMediaTimingFunction(name: .easeIn)
             panel.animator().alphaValue = 0
+            panel.animator().setFrame(f.offsetBy(dx: 0, dy: -6), display: true)
         }, completionHandler: { [weak self] in
             MainActor.assumeIsolated {
                 self?.panel.orderOut(nil)
@@ -161,8 +169,8 @@ final class PanelController: NSObject, NSWindowDelegate {
         f.origin.y = top - h
         if panel.isVisible {
             NSAnimationContext.runAnimationGroup { c in
-                c.duration = 0.18
-                c.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                c.duration = 0.22
+                c.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1)
                 panel.animator().setFrame(f, display: true)
             }
         } else {
@@ -245,26 +253,28 @@ struct HUDView: View {
 
     var body: some View {
         HStack(spacing: 11) {
-            Glyph(active: model.isRunning, size: 22, color: tint)
+            Glyph(active: model.isRunning, size: 20, color: tint)
             VStack(alignment: .leading, spacing: 0) {
-                Text(headline).font(.system(size: 11, weight: .semibold)).foregroundStyle(headColor)
+                Text(headline).font(.system(size: 11, weight: .medium)).foregroundStyle(headColor).lineLimit(1)
                 Text(detail).font(Theme.mono(11)).foregroundStyle(Theme.dim).lineLimit(1).truncationMode(.middle)
                     .contentTransition(.opacity)
+                    .shimmer(model.isRunning && !model.needsUser && model.typing.isEmpty && model.currentAction.isEmpty)
             }
             Spacer(minLength: 6)
             if model.totals.prompt > 0 {
                 HStack(spacing: 4) {
                     Ring(value: model.totals.cachedShare, color: Theme.cached, size: 11, line: 2)
                     Text(Fmt.tok(model.totals.prompt + model.totals.output))
-                        .font(.system(size: 11, weight: .semibold)).monospacedDigit().foregroundStyle(Theme.text.opacity(0.8))
+                        .font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundStyle(Theme.text.opacity(0.8))
                         .contentTransition(.numericText())
                 }
             }
             if model.isRunning {
                 Button(action: model.stop) {
-                    Image(systemName: "stop.fill").font(.system(size: 9)).foregroundStyle(Theme.text)
+                    RoundedRectangle(cornerRadius: 1.5).fill(Theme.text).frame(width: 7, height: 7)
                         .frame(width: 24, height: 24)
-                        .background(Circle().fill(Color.white.opacity(0.12)))
+                        .background(Circle().fill(Color.white.opacity(0.08)))
+                        .overlay(Circle().stroke(Theme.hair, lineWidth: 0.8))
                 }
                 .buttonStyle(.plain)
                 .help("Stop")
@@ -282,7 +292,7 @@ struct HUDView: View {
     private var tint: Color {
         if model.needsUser { return Theme.warn }
         if model.phase == .finished { return model.status == "done" ? Theme.ok : Theme.dim }
-        return Theme.accent
+        return .white
     }
 
     private var headline: String {
@@ -399,9 +409,10 @@ private struct TargetMark: View {
         let shape = RoundedRectangle(cornerRadius: target.kind == "point" ? 22 : min(10, r.height / 2), style: .continuous)
         ZStack(alignment: .topLeading) {
             shape
-                .fill(Theme.accent.opacity(0.08))
-                .overlay(shape.stroke(Theme.accent, lineWidth: 2))
-                .shadow(color: Theme.accent.opacity(0.6), radius: 10)
+                .fill(Color.white.opacity(0.06))
+                .overlay(shape.stroke(Color.white, lineWidth: 1.6))
+                .overlay(shape.stroke(Color.black.opacity(0.55), lineWidth: 0.8).padding(-1.6))
+                .shadow(color: .black.opacity(0.4), radius: 8)
                 .frame(width: r.width, height: r.height)
                 .phaseAnimator([0.0, 1.0]) { v, p in
                     v.scaleEffect(1 + 0.06 * (1 - p)).opacity(0.55 + 0.45 * p)
@@ -412,10 +423,11 @@ private struct TargetMark: View {
                 Image(systemName: icon).font(.system(size: 9, weight: .bold))
                 Text(target.label.isEmpty ? target.verb : "\(target.verb) · \(target.label)").lineLimit(1)
             }
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(Color.black.opacity(0.85))
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(Color.white)
             .padding(.horizontal, 8).padding(.vertical, 4)
-            .background(Capsule().fill(Theme.accent))
+            .background(Capsule().fill(Color.black.opacity(0.88)))
+            .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 0.7))
             .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
             .fixedSize()
             .offset(x: r.minX, y: r.minY > 30 ? r.minY - 28 : r.maxY + 6)

@@ -22,12 +22,13 @@ struct PanelView: View {
     var body: some View {
         VStack(spacing: 0) {
             InputBar(model: model, focused: $inputFocused)
+            ActivityLine(active: model.isRunning && !model.needsUser,
+                         color: model.needsUser ? Theme.warn : .white)
             if showsBody {
-                Hairline()
                 BodyView(model: model, replyFocused: $replyFocused)
                     .transition(.opacity)
+                Hairline()
             }
-            Hairline()
             FooterBar(model: model)
         }
         .frame(width: Layout.width)
@@ -36,6 +37,7 @@ struct PanelView: View {
         .onPreferenceChange(HeightKey.self) { h in onHeight(h) }
         .frame(maxHeight: .infinity, alignment: .top)
         .environment(\.colorScheme, .dark)
+        .tint(.white)
         .onExitCommand { onHide() }
         .onChange(of: model.focusTick) { inputFocused = true }
         .onChange(of: model.replyFocusTick) { replyFocused = true }
@@ -45,7 +47,7 @@ struct PanelView: View {
 
     private var showsBody: Bool {
         model.hasRun || !model.recent.isEmpty || model.showsAXBanner || model.error != nil
-            || model.hostState != .ready
+            || model.hostState != .ready || model.loginPending != nil
     }
 }
 
@@ -57,8 +59,8 @@ private struct InputBar: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            Glyph(active: model.isRunning || model.listening, size: 26, level: model.micLevel,
-                  color: model.listening ? Theme.err : model.needsUser ? Theme.warn : Theme.accent)
+            Glyph(active: model.isRunning || model.listening, size: 24, level: model.micLevel,
+                  color: model.listening ? Theme.err : model.needsUser ? Theme.warn : .white)
             ZStack(alignment: .leading) {
                 if model.draft.isEmpty {
                     Text(placeholder)
@@ -66,6 +68,8 @@ private struct InputBar: View {
                         .foregroundStyle(Theme.faint)
                         .lineLimit(1)
                         .allowsHitTesting(false)
+                        .contentTransition(.opacity)
+                        .animation(Theme.quick, value: placeholder)
                 }
                 TextField("", text: Binding(get: { model.draft }, set: { model.draft = $0 }))
                     .textFieldStyle(.plain)
@@ -79,31 +83,33 @@ private struct InputBar: View {
 
             if model.isRunning {
                 Button(action: model.stop) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "stop.fill").font(.system(size: 9))
+                    HStack(spacing: 6) {
+                        RoundedRectangle(cornerRadius: 1.5).frame(width: 7, height: 7)
                         Text("Stop")
+                        Text("⌘.").foregroundStyle(Theme.faint)
                     }
                 }
-                .buttonStyle(GlassButtonStyle(tint: Theme.err))
+                .buttonStyle(GlassButtonStyle())
                 .keyboardShortcut(".", modifiers: .command)
-                .help("Stop (⌘.)")
+                .transition(.opacity.combined(with: .scale(scale: 0.94)))
             } else {
-                MicButton(model: model)
+                MicButton(model: model).transition(.opacity.combined(with: .scale(scale: 0.94)))
             }
         }
-        .padding(.horizontal, 18)
-        .frame(height: 64)
+        .padding(.horizontal, 20)
+        .frame(height: 62)
+        .animation(Theme.snappy, value: model.isRunning)
     }
 
     private var placeholder: String {
         if model.listening { return "Listening…" }
-        if model.isRunning { return model.needsUser ? "Waiting for you below…" : "Working… ⌘. to stop" }
+        if model.isRunning { return model.needsUser ? "Waiting for you below" : "Working" }
         switch model.hostState {
-        case .starting: return "Starting the agent…"
-        case .failed: return "Agent unavailable — see below"
+        case .starting: return "Starting…"
+        case .failed: return "Agent unavailable"
         case .ready:
-            if model.canFollowUp { return "Follow up — it remembers this session" }
-            return "Type a task — or hold ⌥Space and say it"
+            if model.canFollowUp { return "Follow up" }
+            return "What should I do?"
         }
     }
 }
@@ -115,17 +121,20 @@ private struct MicButton: View {
     var body: some View {
         Button { NotificationCenter.default.post(name: .infiniteToggleVoice, object: nil) } label: {
             ZStack {
-                Circle().fill(model.listening ? Theme.err.opacity(0.22) : Color.white.opacity(hover.wrappedValue ? 0.12 : 0.06))
+                Circle().fill(model.listening ? Theme.err.opacity(0.18) : Color.white.opacity(hover.wrappedValue ? 0.1 : 0.05))
+                Circle().stroke(Theme.hair, lineWidth: 0.8)
                 if model.listening {
                     Bars(level: model.micLevel).frame(width: 14, height: 14)
                 } else {
-                    Image(systemName: "mic.fill").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.dim)
+                    Image(systemName: "mic").font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(hover.wrappedValue ? Theme.text : Theme.dim)
                 }
             }
-            .frame(width: 32, height: 32)
+            .frame(width: 30, height: 30)
         }
         .buttonStyle(.plain)
         .onHover { hover.wrappedValue = $0 }
+        .animation(Theme.quick, value: hover.wrappedValue)
         .help("Dictate (hold ⌥Space anywhere)")
     }
 }
@@ -139,7 +148,7 @@ private struct Bars: View {
                 ForEach(0..<4, id: \.self) { i in
                     let wobble = 0.35 + 0.65 * abs(sin(t * 7 + Double(i) * 1.3))
                     Capsule().fill(Theme.err)
-                        .frame(width: 2.2, height: max(3, 14 * min(1, 0.25 + level * 1.6) * wobble))
+                        .frame(width: 2, height: max(3, 14 * min(1, 0.25 + level * 1.6) * wobble))
                 }
             }
         }
@@ -156,7 +165,7 @@ private struct BodyView: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 14) {
                     Banners(model: model)
                     if model.hasRun {
                         RunView(model: model, replyFocused: replyFocused)
@@ -165,15 +174,15 @@ private struct BodyView: View {
                     }
                     Color.clear.frame(height: 1).id("bottom")
                 }
-                .padding(.horizontal, 18)
-                .padding(.top, 14)
-                .padding(.bottom, 8)
+                .padding(.horizontal, 20)
+                .padding(.top, 16)
+                .padding(.bottom, 12)
                 .background(GeometryReader { g in Color.clear.preference(key: BodyHeightKey.self, value: g.size.height) })
             }
             .frame(height: min(contentHeight.wrappedValue, Layout.maxBody))
             .onPreferenceChange(BodyHeightKey.self) { h in contentHeight.wrappedValue = h }
             .onChange(of: model.scrollTick) {
-                withAnimation(.easeOut(duration: 0.22)) { proxy.scrollTo("bottom", anchor: .bottom) }
+                withAnimation(.easeOut(duration: 0.24)) { proxy.scrollTo("bottom", anchor: .bottom) }
             }
         }
     }
@@ -183,26 +192,37 @@ private struct Banners: View {
     let model: AppModel
 
     var body: some View {
-        if case .failed(let why) = model.hostState {
-            Banner(icon: "bolt.horizontal.circle", color: Theme.err, title: "The agent backend isn't running", detail: why) {
-                Button("Settings") { model.onOpenSettings() }.buttonStyle(GlassButtonStyle(tint: Theme.err))
-            }
-        }
-        if model.hostState == .ready && model.showsAXBanner {
-            Banner(icon: "hand.raised", color: Theme.warn, title: "Allow Accessibility to work in apps",
-                   detail: "Infinite reads apps as compact text through the accessibility tree — no screenshots, no cursor takeover.") {
-                Button("Later") { model.axBannerDismissed = true }.buttonStyle(GlassButtonStyle(tint: Theme.dim))
-                Button("Allow…") { Permissions.requestAccessibility() }.buttonStyle(GlassButtonStyle(tint: Theme.warn, prominent: true))
-            }
-        }
-        if let e = model.error {
-            Banner(icon: "exclamationmark.triangle", color: Theme.err, title: e, detail: nil) {
-                if e.contains("Settings") {
-                    Button("Settings") { model.onOpenSettings() }.buttonStyle(GlassButtonStyle(tint: Theme.err))
+        VStack(spacing: 8) {
+            if case .failed(let why) = model.hostState {
+                Banner(icon: "exclamationmark.circle", color: Theme.err, title: "The agent backend isn't running", detail: why) {
+                    Button("Settings") { model.onOpenSettings() }.buttonStyle(GlassButtonStyle())
                 }
-                Button { model.error = nil } label: { Image(systemName: "xmark") }.buttonStyle(GlassButtonStyle(tint: Theme.dim))
+            }
+            if let p = model.loginPending {
+                Banner(icon: "person.badge.key", color: .white, title: "Finish signing in to \(p) in your browser",
+                       detail: "Infinite picks up the connection on its own once you approve.") {
+                    Spinner(size: 12)
+                }
+            }
+            if model.hostState == .ready && model.showsAXBanner {
+                Banner(icon: "hand.raised", color: Theme.warn, title: "Allow Accessibility to work inside apps",
+                       detail: "Infinite reads apps as compact text — no screenshots, no cursor takeover.") {
+                    Button("Later") { model.axBannerDismissed = true }.buttonStyle(GlassButtonStyle())
+                    Button("Allow") { Permissions.requestAccessibility() }.buttonStyle(GlassButtonStyle(prominent: true))
+                }
+            }
+            if let e = model.error {
+                Banner(icon: "exclamationmark.triangle", color: Theme.err, title: e, detail: nil) {
+                    if e.contains("Settings") || e.contains("connect") {
+                        Button("Settings") { model.onOpenSettings() }.buttonStyle(GlassButtonStyle())
+                    }
+                    Button { model.error = nil } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .semibold)) }
+                        .buttonStyle(GlassButtonStyle())
+                }
             }
         }
+        .animation(Theme.spring, value: model.error)
+        .animation(Theme.spring, value: model.loginPending)
     }
 }
 
@@ -215,17 +235,24 @@ private struct Banner<Actions: View>: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            Image(systemName: icon).font(.system(size: 15, weight: .semibold)).foregroundStyle(color)
+            Image(systemName: icon).font(.system(size: 14, weight: .medium)).foregroundStyle(color)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Theme.text)
+                Text(title).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.text)
                 if let detail { Text(detail).font(.system(size: 11.5)).foregroundStyle(Theme.dim).lineLimit(3) }
             }
             Spacer(minLength: 8)
             actions()
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(color.opacity(0.09)))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(color.opacity(0.22), lineWidth: 0.8))
+        .card()
+        .transition(Theme.rise)
+    }
+}
+
+private extension View {
+    func card(_ stroke: Color = Theme.hair) -> some View {
+        background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.card))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(stroke, lineWidth: 0.8))
     }
 }
 
@@ -235,40 +262,51 @@ private struct IdleView: View {
     let model: AppModel
 
     private let ideas: [(String, String)] = [
-        ("play.fill", "Run the demo (no key)"),
+        ("play", "Run the demo"),
         ("folder", "Tidy my Desktop"),
-        ("doc.text.magnifyingglass", "Largest files in Downloads"),
+        ("arrow.down.circle", "Largest files in Downloads"),
+        ("note.text", "New note from my clipboard"),
     ]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 6) {
                 ForEach(ideas, id: \.1) { icon, text in
                     Button {
-                        if text.hasPrefix("Run the demo") {
+                        if text == "Run the demo" {
                             model.provider = "demo"; model.draft = ""; model.submit()
                         } else {
                             model.draft = text; model.focusTick += 1
                         }
                     } label: {
                         HStack(spacing: 6) {
-                            Image(systemName: icon).font(.system(size: 10.5, weight: .semibold))
+                            Image(systemName: icon).font(.system(size: 10, weight: .medium)).foregroundStyle(Theme.faint)
                             Text(text).lineLimit(1)
                         }
                     }
-                    .buttonStyle(GlassButtonStyle(tint: icon == "play.fill" ? Theme.accent : Theme.dim))
+                    .buttonStyle(GlassButtonStyle())
                 }
             }
             if !model.recent.isEmpty {
-                Text("RECENT")
-                    .font(.system(size: 10, weight: .bold)).tracking(0.8).foregroundStyle(Theme.faint)
-                    .padding(.top, 6)
-                VStack(spacing: 2) {
-                    ForEach(model.recent.prefix(6)) { r in RecentRow(run: r) { model.reuse(r) } }
+                SectionLabel("Recent")
+                VStack(spacing: 1) {
+                    ForEach(Array(model.recent.prefix(6).enumerated()), id: \.element.id) { i, r in
+                        RecentRow(run: r) { model.reuse(r) }
+                            .transition(Theme.rise)
+                    }
                 }
                 .padding(.horizontal, -8)
             }
         }
+    }
+}
+
+private struct SectionLabel: View {
+    let text: String
+    init(_ text: String) { self.text = text }
+    var body: some View {
+        Text(text.uppercased())
+            .font(.system(size: 10, weight: .semibold)).tracking(1.1).foregroundStyle(Theme.faint)
     }
 }
 
@@ -280,16 +318,17 @@ private struct RecentRow: View {
         HoverRow(action: action) {
             HStack(spacing: 10) {
                 StatusGlyph(status: run.status)
-                Text(run.task).font(.system(size: 13)).foregroundStyle(Theme.text).lineLimit(1)
+                Text(run.task).font(.system(size: 13)).foregroundStyle(Theme.text.opacity(0.88)).lineLimit(1)
                 Spacer(minLength: 12)
                 if run.rawObs > run.sentObs && run.rawObs > 0 {
-                    Chip(text: "↓ " + Fmt.saved(1 - Double(run.sentObs) / Double(run.rawObs)), color: Theme.cached)
+                    Text("−" + Fmt.saved(1 - Double(run.sentObs) / Double(run.rawObs)))
+                        .font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundStyle(Theme.cached.opacity(0.85))
                         .help("Share of tool output kept out of the model's context")
                 }
-                Text(run.steps == 0 && run.status == "done" ? "replayed · 0 tok" : "\(run.steps) steps · \(Fmt.tok(run.prompt + run.output)) tok")
+                Text(run.steps == 0 && run.status == "done" ? "replayed" : "\(Fmt.tok(run.prompt + run.output)) tok")
                     .font(.system(size: 11)).monospacedDigit().foregroundStyle(Theme.faint)
-                Text(Fmt.ago(run.date)).font(.system(size: 11)).monospacedDigit().foregroundStyle(Theme.faint)
-                    .frame(width: 30, alignment: .trailing)
+                Text(Fmt.ago(run.date)).font(.system(size: 11)).monospacedDigit().foregroundStyle(Theme.ghost)
+                    .frame(width: 28, alignment: .trailing)
             }
             .padding(.horizontal, 8).padding(.vertical, 7)
         }
@@ -300,13 +339,14 @@ private struct StatusGlyph: View {
     var status: String
     var body: some View {
         let (icon, color): (String, Color) = switch status {
-        case "done": ("checkmark.circle.fill", Theme.ok)
-        case "ask": ("questionmark.circle.fill", Theme.warn)
-        case "interrupted": ("stop.circle.fill", Theme.dim)
-        case "running": ("circle.dotted", Theme.accent)
-        default: ("xmark.circle.fill", Theme.err)
+        case "done": ("checkmark", Theme.ok)
+        case "ask": ("questionmark", Theme.warn)
+        case "interrupted": ("stop.fill", Theme.faint)
+        case "running": ("circle.dotted", Theme.text)
+        case "limit": ("gauge.with.dots.needle.100percent", Theme.warn)
+        default: ("xmark", Theme.err)
         }
-        Image(systemName: icon).font(.system(size: 12)).foregroundStyle(color)
+        Image(systemName: icon).font(.system(size: 9.5, weight: .bold)).foregroundStyle(color).frame(width: 14)
     }
 }
 
@@ -317,53 +357,55 @@ private struct RunView: View {
     var replyFocused: FocusState<Bool>.Binding
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             if !model.previous.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(model.previous) { t in PastTurnRow(turn: t) }
+                VStack(alignment: .leading, spacing: 1) {
+                    ForEach(model.previous) { t in PastTurnRow(turn: t).transition(Theme.rise) }
                 }
                 .padding(.horizontal, -8)
-                .transition(.opacity)
             }
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                if model.turn > 1 {
-                    Image(systemName: "arrowshape.turn.up.right.fill")
-                        .font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.accent)
-                        .help("Follow-up: same session, so everything above is served from the prompt cache")
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    if model.turn > 1 {
+                        Image(systemName: "arrow.turn.down.right")
+                            .font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.faint)
+                            .help("Follow-up in the same session: everything above is read from the prompt cache")
+                    }
+                    Text(model.runTask)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(2)
+                    Spacer(minLength: 8)
+                    RunStatus(model: model)
                 }
-                Text(model.runTask)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(2)
-                Spacer(minLength: 8)
-                RunStatus(model: model)
-            }
-            if !model.contextApp.isEmpty {
-                HStack(spacing: 6) {
-                    Image(systemName: "eye").font(.system(size: 9.5, weight: .semibold))
-                    Text(model.contextDetail ? "Read \(model.contextApp) up front · \(Fmt.tok(model.contextTokens)) tok · no look step"
-                                             : "Knows you're in \(model.contextApp) · \(model.contextTokens) tok")
+                if !model.contextApp.isEmpty {
+                    HStack(spacing: 5) {
+                        Image(systemName: "eye").font(.system(size: 9, weight: .medium))
+                        Text(model.contextDetail ? "Read \(model.contextApp) up front · \(Fmt.tok(model.contextTokens)) tok"
+                                                 : "In \(model.contextApp) · \(model.contextTokens) tok")
+                    }
+                    .font(.system(size: 11)).foregroundStyle(Theme.faint)
+                    .help("Sent with the task, so the first call acts instead of looking")
                 }
-                .font(.system(size: 11)).foregroundStyle(Theme.faint)
-                .help("Sent with the task, so the first model call can act right away instead of spending a round trip observing")
             }
-            ForEach(model.steps) { step in
-                StepView(step: step, model: model)
-                    .transition(.asymmetric(insertion: .move(edge: .bottom).combined(with: .opacity), removal: .opacity))
-            }
-            if !model.typing.isEmpty {
-                HStack(spacing: 8) {
-                    Text(model.typing).font(Theme.mono(12)).foregroundStyle(Theme.accent.opacity(0.75)).lineLimit(1)
-                    Caret()
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(model.steps) { step in
+                    StepView(step: step, model: model).transition(Theme.rise)
                 }
-                .padding(.leading, 26)
-                .transition(.opacity)
+                if !model.typing.isEmpty {
+                    HStack(spacing: 6) {
+                        Text(model.typing).font(Theme.mono(12)).foregroundStyle(Theme.dim).lineLimit(1)
+                        Caret()
+                    }
+                    .padding(.leading, 30)
+                    .transition(.opacity)
+                }
             }
-            ForEach(model.approvals) { a in ApprovalCard(approval: a, model: model).transition(.scale(scale: 0.97).combined(with: .opacity)) }
+            ForEach(model.approvals) { a in ApprovalCard(approval: a, model: model).transition(Theme.rise) }
             if let q = model.question {
-                AskCard(question: q, model: model, focused: replyFocused).transition(.scale(scale: 0.97).combined(with: .opacity))
+                AskCard(question: q, model: model, focused: replyFocused).transition(Theme.rise)
             }
-            if model.phase == .finished { FinalCard(model: model).transition(.move(edge: .bottom).combined(with: .opacity)) }
+            if model.phase == .finished { FinalCard(model: model).transition(Theme.rise) }
         }
         .animation(Theme.spring, value: model.steps.count)
         .animation(Theme.spring, value: model.approvals)
@@ -379,15 +421,16 @@ private struct PastTurnRow: View {
 
     var body: some View {
         HoverRow(radius: 8, action: { open.wrappedValue.toggle() }) {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 9) {
                     StatusGlyph(status: turn.status)
-                    Text(turn.task).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.dim).lineLimit(1)
+                    Text(turn.task).font(.system(size: 12.5)).foregroundStyle(Theme.dim).lineLimit(1)
                     Spacer(minLength: 10)
                     Text("\(turn.calls) \(turn.calls == 1 ? "call" : "calls") · \(Fmt.tok(turn.tokens)) tok")
-                        .font(.system(size: 10.5)).monospacedDigit().foregroundStyle(Theme.faint)
+                        .font(.system(size: 11)).monospacedDigit().foregroundStyle(Theme.faint)
                     if turn.cachedShare > 0 {
-                        Chip(text: Fmt.pct(turn.cachedShare) + " cached", color: Theme.cached)
+                        Text("\(Fmt.pct(turn.cachedShare)) cached")
+                            .font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundStyle(Theme.cached.opacity(0.85))
                     }
                 }
                 if !turn.answer.isEmpty {
@@ -396,7 +439,7 @@ private struct PastTurnRow: View {
                         .lineLimit(open.wrappedValue ? nil : 1)
                         .fixedSize(horizontal: false, vertical: open.wrappedValue)
                         .textSelection(.enabled)
-                        .padding(.leading, 21)
+                        .padding(.leading, 23)
                 }
             }
             .padding(.horizontal, 8).padding(.vertical, 6)
@@ -407,12 +450,13 @@ private struct PastTurnRow: View {
 
 private struct RunStatus: View {
     let model: AppModel
+
     var body: some View {
         HStack(spacing: 8) {
             if !model.escalatedTo.isEmpty {
-                Chip(text: Fmt.model(model.escalatedTo), color: Theme.write, icon: "arrow.up.right")
-                    .help("The cheap model stalled; the run moved to \(model.escalatedTo) with its history intact")
-                    .transition(.scale.combined(with: .opacity))
+                Chip(text: "→ " + Fmt.model(model.escalatedTo), color: Theme.text, icon: nil)
+                    .help("The first model stalled; the run moved to \(model.escalatedTo) with its history intact")
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
             }
             phaseChip
         }
@@ -423,26 +467,37 @@ private struct RunStatus: View {
         switch model.phase {
         case .running:
             if model.needsUser {
-                Chip(text: "Needs you", color: Theme.warn, icon: "hand.raised.fill")
+                HStack(spacing: 6) { PulseDot(color: Theme.warn, live: true); Text("Needs you") }
+                    .font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.warn)
             } else {
                 HStack(spacing: 6) {
                     Spinner(size: 10)
                     Text(model.replayed && model.currentStep == 0 ? "Replaying" : "Step \(max(1, model.currentStep))")
-                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.accent)
+                        .contentTransition(.numericText())
                 }
+                .font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.dim)
             }
         case .finished:
             switch model.status {
-            case "done": Chip(text: "Done", color: Theme.ok, icon: "checkmark")
-            case "interrupted": Chip(text: "Stopped", color: Theme.dim, icon: "stop.fill")
-            case "max_steps": Chip(text: "Step limit", color: Theme.warn)
-            case "limit": Chip(text: "Spend cap", color: Theme.warn, icon: "gauge.with.dots.needle.100percent")
-            case "ask": Chip(text: "Question", color: Theme.warn, icon: "questionmark")
-            default: Chip(text: model.status.capitalized, color: Theme.err)
+            case "done": label("Done", "checkmark", Theme.ok)
+            case "interrupted": label("Stopped", "stop.fill", Theme.faint)
+            case "max_steps": label("Step limit", "exclamationmark", Theme.warn)
+            case "limit": label("Spend cap", "gauge.with.dots.needle.100percent", Theme.warn)
+            case "ask": label("Question", "questionmark", Theme.warn)
+            default: label(model.status.capitalized, "xmark", Theme.err)
             }
         case .idle:
             EmptyView()
         }
+    }
+
+    private func label(_ t: String, _ icon: String, _ c: Color) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon).font(.system(size: 9, weight: .bold))
+            Text(t)
+        }
+        .font(.system(size: 11, weight: .medium)).foregroundStyle(c)
+        .transition(.opacity.combined(with: .scale(scale: 0.9)))
     }
 }
 
@@ -451,53 +506,53 @@ private struct StepView: View {
     let model: AppModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                ZStack {
-                    Circle().fill(step.replay ? Theme.write.opacity(0.2) : Theme.accent.opacity(0.16))
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 10) {
+                Group {
                     if step.replay {
-                        Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: 8.5, weight: .bold)).foregroundStyle(Theme.write)
+                        Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: 9.5, weight: .semibold))
                     } else {
-                        Text("\(step.id)").font(.system(size: 9.5, weight: .bold)).monospacedDigit().foregroundStyle(Theme.accent)
+                        Text(String(format: "%02d", step.id)).font(Theme.mono(10.5, .medium))
                     }
                 }
-                .frame(width: 18, height: 18)
+                .foregroundStyle(Theme.faint)
+                .frame(width: 20, alignment: .leading)
                 if step.replay {
-                    Text("Replaying saved trajectory").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Theme.write)
-                    Text(step.replayName).font(Theme.mono(11)).foregroundStyle(Theme.faint)
+                    Text("Replaying saved trajectory").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.text)
+                    Text("0 model tokens").font(.system(size: 11)).foregroundStyle(Theme.cached)
                     Spacer()
-                    Chip(text: "0 model tokens", color: Theme.write)
                 } else {
                     StepMeta(step: step)
                 }
             }
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 0) {
                 ForEach(step.notes.filter { !$0.isEmpty }, id: \.self) { n in
-                    Text(n).font(.system(size: 11.5)).italic().foregroundStyle(Theme.dim).padding(.leading, 10).padding(.vertical, 2)
+                    Text(n).font(.system(size: 11.5)).foregroundStyle(Theme.faint).padding(.leading, 10).padding(.vertical, 2)
                 }
-                ForEach(step.actions) { a in ActionView(action: a, expanded: model.expanded.contains(a.id)) { model.toggle(a) } }
+                ForEach(step.actions) { a in
+                    ActionView(action: a, expanded: model.expanded.contains(a.id)) { model.toggle(a) }
+                        .transition(Theme.rise)
+                }
                 if !step.tail.isEmpty {
                     Text(step.tail.replacingOccurrences(of: "[", with: "").replacingOccurrences(of: "]", with: ""))
-                        .font(.system(size: 11)).foregroundStyle(Theme.warn.opacity(0.85)).padding(.leading, 10).padding(.vertical, 2)
+                        .font(.system(size: 11)).foregroundStyle(Theme.warn.opacity(0.8)).padding(.leading, 10).padding(.vertical, 2)
                 }
                 if !step.escalation.isEmpty {
                     HStack(spacing: 6) {
-                        Image(systemName: "arrow.up.right.circle.fill").font(.system(size: 11))
-                        Text("Escalated \(step.escalation)").fontWeight(.semibold)
-                        Text("· same history, picks up from here").foregroundStyle(Theme.faint)
+                        Image(systemName: "arrow.up.right").font(.system(size: 9.5, weight: .bold))
+                        Text("Escalated \(step.escalation)").fontWeight(.medium)
+                        Text("· same history").foregroundStyle(Theme.faint)
                     }
-                    .font(.system(size: 11.5)).foregroundStyle(Theme.write)
+                    .font(.system(size: 11.5)).foregroundStyle(Theme.text)
                     .padding(.leading, 10).padding(.vertical, 3)
-                    .transition(.opacity)
+                    .transition(Theme.rise)
                 }
             }
-            .padding(.leading, 8)
+            .padding(.leading, 20)
             .overlay(alignment: .leading) {
-                Rectangle().fill(LinearGradient(colors: [Theme.accent.opacity(0.35), Theme.accent.opacity(0.05)],
-                                                startPoint: .top, endPoint: .bottom))
-                    .frame(width: 1.2).padding(.leading, 8.4)
+                Rectangle().fill(Theme.hair).frame(width: 1).padding(.leading, 5)
             }
-            .padding(.leading, 0)
+            .animation(Theme.spring, value: step.actions.count)
         }
     }
 }
@@ -505,35 +560,40 @@ private struct StepView: View {
 private struct StepMeta: View {
     let step: StepRow
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             if let u = step.usage {
-                Meta(label: "new", value: Fmt.tok(u.input + u.cacheWrite), color: Theme.write)
-                Meta(label: "cached", value: Fmt.tok(u.cacheRead), color: Theme.cached)
-                Meta(label: "out", value: Fmt.tok(u.output), color: Theme.output)
+                Meta(value: Fmt.tok(u.input + u.cacheWrite), label: "new", color: Theme.text)
+                Meta(value: Fmt.tok(u.cacheRead), label: "cached", color: Theme.cached)
+                Meta(value: Fmt.tok(u.output), label: "out", color: Theme.text)
                 Text(Fmt.secs(step.latency)).font(.system(size: 11)).monospacedDigit().foregroundStyle(Theme.faint)
                 if step.cutEarly {
-                    Chip(text: "cut early", color: Theme.warn, icon: "scissors")
-                        .help("The stream was closed as soon as a command failed or the task finished — no tokens spent on commands that wouldn't run.")
+                    HStack(spacing: 4) {
+                        Image(systemName: "scissors").font(.system(size: 9, weight: .semibold))
+                        Text("cut early")
+                    }
+                    .font(.system(size: 11)).foregroundStyle(Theme.dim)
+                    .help("The stream was closed the moment a command failed or the task finished: no tokens spent on commands that wouldn't run.")
                 }
             } else {
-                Text("thinking").font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.faint)
+                Text("thinking").font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.dim).shimmer(true)
                 if step.context > 0 {
-                    Text("· \(Fmt.tok(step.context)) in context").font(.system(size: 11)).monospacedDigit().foregroundStyle(Theme.faint)
+                    Text("\(Fmt.tok(step.context)) in context").font(.system(size: 11)).monospacedDigit().foregroundStyle(Theme.faint)
                 }
             }
             Spacer(minLength: 0)
         }
+        .transition(.opacity)
+        .animation(Theme.quick, value: step.usage)
     }
 }
 
 private struct Meta: View {
-    var label: String
     var value: String
+    var label: String
     var color: Color
     var body: some View {
-        HStack(spacing: 4) {
-            Circle().fill(color).frame(width: 5, height: 5)
-            Text(value).font(.system(size: 11, weight: .semibold)).monospacedDigit().foregroundStyle(Theme.text.opacity(0.85))
+        HStack(spacing: 3) {
+            Text(value).font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundStyle(color.opacity(0.9))
             Text(label).font(.system(size: 11)).foregroundStyle(Theme.faint)
         }
     }
@@ -547,36 +607,38 @@ private struct ActionView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HoverRow(radius: 7, action: toggle) {
-                HStack(spacing: 8) {
+                HStack(spacing: 9) {
                     Group {
                         switch action.state {
                         case .running: Spinner(size: 10)
-                        case .ok: Image(systemName: "checkmark").font(.system(size: 9, weight: .heavy)).foregroundStyle(Theme.ok)
-                        case .failed: Image(systemName: "xmark").font(.system(size: 9, weight: .heavy)).foregroundStyle(Theme.err)
+                        case .ok: Image(systemName: "checkmark").font(.system(size: 8.5, weight: .bold)).foregroundStyle(Theme.ok)
+                        case .failed: Image(systemName: "xmark").font(.system(size: 8.5, weight: .bold)).foregroundStyle(Theme.err)
                         }
                     }
                     .frame(width: 12)
+                    .transition(.scale(scale: 0.6).combined(with: .opacity))
                     Image(systemName: ToolKind.icon(action.command))
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.system(size: 10, weight: .regular))
                         .foregroundStyle(Theme.faint)
                         .frame(width: 14)
                     Text(action.title)
                         .font(Theme.mono(12))
-                        .foregroundStyle(action.state == .failed ? Theme.err.opacity(0.95) : Theme.text.opacity(0.9))
+                        .foregroundStyle(action.state == .failed ? Theme.err.opacity(0.9) : Theme.text.opacity(0.88))
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .shimmer(action.state == .running)
                     Spacer(minLength: 10)
                     if action.state != .running {
                         if action.saved >= 0.25 {
-                            Text("↓\(Fmt.saved(action.saved))")
-                                .font(.system(size: 10.5, weight: .semibold)).monospacedDigit().foregroundStyle(Theme.cached)
+                            Text("−" + Fmt.saved(action.saved))
+                                .font(.system(size: 10.5, weight: .medium)).monospacedDigit().foregroundStyle(Theme.cached.opacity(0.85))
                                 .help("\(Fmt.tok(action.raw)) tokens of output compressed to \(Fmt.tok(action.tokens))")
                         }
-                        Text("\(Fmt.tok(action.tokens)) tok")
+                        Text("\(Fmt.tok(action.tokens))")
                             .font(.system(size: 10.5)).monospacedDigit().foregroundStyle(Theme.faint)
                     }
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.faint)
+                        .font(.system(size: 8, weight: .semibold)).foregroundStyle(Theme.ghost)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                         .opacity(action.text.isEmpty ? 0 : 1)
                 }
@@ -593,13 +655,14 @@ private struct ActionView: View {
                 }
                 .frame(maxHeight: 180)
                 .fixedSize(horizontal: false, vertical: true)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.black.opacity(0.28)))
-                .padding(.leading, 28).padding(.trailing, 4).padding(.bottom, 4)
-                .transition(.opacity)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(0.03)))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Theme.hair, lineWidth: 0.8))
+                .padding(.leading, 30).padding(.trailing, 4).padding(.bottom, 4)
+                .transition(.opacity.combined(with: .offset(y: -4)))
             }
         }
         .animation(Theme.spring, value: expanded)
-        .animation(Theme.quick, value: action.state)
+        .animation(Theme.snappy, value: action.state)
     }
 }
 
@@ -612,10 +675,8 @@ private struct ApprovalCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: approval.reason == "risky" ? "exclamationmark.shield.fill" : "hand.raised.fill")
-                    .foregroundStyle(Theme.warn)
-                Text(approval.reason == "risky" ? "This command matches the risky-command policy" : "Allow this step?")
-                    .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Theme.text)
+                PulseDot(color: Theme.warn, live: true)
+                Text(title).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.text)
             }
             Text(approval.command)
                 .font(Theme.mono(12))
@@ -624,20 +685,30 @@ private struct ApprovalCard: View {
                 .lineLimit(8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(10)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.black.opacity(0.3)))
-            HStack {
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.black.opacity(0.5)))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Theme.hair, lineWidth: 0.8))
+            HStack(spacing: 8) {
                 Spacer()
                 Button("Deny") { model.approve(approval, false) }
-                    .buttonStyle(GlassButtonStyle(tint: Theme.dim))
+                    .buttonStyle(GlassButtonStyle())
                     .keyboardShortcut(.escape, modifiers: [])
-                Button("Allow") { model.approve(approval, true) }
-                    .buttonStyle(GlassButtonStyle(tint: Theme.warn, prominent: true))
-                    .keyboardShortcut(.return, modifiers: .command)
+                Button { model.approve(approval, true) } label: {
+                    HStack(spacing: 6) { Text("Allow"); Text("⌘⏎").opacity(0.5) }
+                }
+                .buttonStyle(GlassButtonStyle(prominent: true))
+                .keyboardShortcut(.return, modifiers: .command)
             }
         }
         .padding(14)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.warn.opacity(0.08)))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.warn.opacity(0.3), lineWidth: 0.8))
+        .card(Theme.warn.opacity(0.28))
+    }
+
+    private var title: String {
+        switch approval.reason {
+        case "risky": return "Matches the risky-command policy"
+        case "policy": return "Your policy asks before this"
+        default: return "Allow this step?"
+        }
     }
 }
 
@@ -649,26 +720,26 @@ private struct AskCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "bubble.left.and.text.bubble.right.fill").foregroundStyle(Theme.accent)
+                PulseDot(color: Theme.warn, live: true).padding(.top, 5)
                 Text(question).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.text)
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 8) {
-                TextField("Reply…", text: Binding(get: { model.reply }, set: { model.reply = $0 }))
+                TextField("Reply", text: Binding(get: { model.reply }, set: { model.reply = $0 }))
                     .textFieldStyle(.plain)
                     .font(.system(size: 13))
                     .focused(focused)
                     .onSubmit { model.sendReply() }
                     .padding(.horizontal, 10).padding(.vertical, 7)
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.black.opacity(0.28)))
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.black.opacity(0.5)))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Theme.hair, lineWidth: 0.8))
                 Button("Send") { model.sendReply() }
-                    .buttonStyle(GlassButtonStyle(tint: Theme.accent, prominent: true))
+                    .buttonStyle(GlassButtonStyle(prominent: true))
                     .disabled(model.reply.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
         .padding(14)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.accent.opacity(0.08)))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.accent.opacity(0.3), lineWidth: 0.8))
+        .card(Theme.warn.opacity(0.28))
     }
 }
 
@@ -676,49 +747,48 @@ private struct FinalCard: View {
     let model: AppModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             if !model.answer.isEmpty {
                 Text(model.answer)
                     .font(.system(size: 13.5))
                     .foregroundStyle(Theme.text)
                     .textSelection(.enabled)
+                    .lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            HStack(spacing: 14) {
+            Hairline()
+            HStack(alignment: .bottom, spacing: 18) {
                 if let fa = model.firstAction {
-                    Stat(value: fa < 1 ? "\(Int(fa * 1000)) ms" : Fmt.secs(fa), label: "to first action", color: Theme.accent)
+                    Stat(value: fa < 1 ? "\(Int(fa * 1000)) ms" : Fmt.secs(fa), label: "to first action")
                 }
                 Stat(value: Fmt.secs(model.elapsed), label: "total")
-                Stat(value: "\(model.steps.filter { !$0.replay }.count)", label: model.steps.filter { !$0.replay }.count == 1 ? "model call" : "model calls")
+                let calls = model.steps.filter { !$0.replay }.count
+                Stat(value: "\(calls)", label: calls == 1 ? "model call" : "model calls")
                 Stat(value: Fmt.tok(model.totals.prompt), label: "prompt")
                 Stat(value: Fmt.pct(model.totals.cachedShare), label: "cached", color: Theme.cached)
                 if model.kept > 0 { Stat(value: Fmt.tok(model.kept), label: "kept out", color: Theme.cached) }
                 Stat(value: Fmt.cost(model.cost), label: "cost")
-                Spacer()
-                if model.canFollowUp {
-                    HStack(spacing: 4) {
-                        Keycap(text: "⏎"); Text("follow up").foregroundStyle(Theme.faint)
+                Spacer(minLength: 4)
+                VStack(alignment: .trailing, spacing: 6) {
+                    Button("New") { model.clearRun() }.buttonStyle(GlassButtonStyle())
+                        .keyboardShortcut("n", modifiers: .command)
+                    if model.canFollowUp {
+                        HStack(spacing: 4) { Keycap(text: "⏎"); Text("follow up") }
+                            .font(.system(size: 10.5)).foregroundStyle(Theme.faint)
                     }
-                    .font(.system(size: 11))
-                    .help("Type above: the next task continues this session from the prompt cache")
                 }
-                Button("New task") { model.clearRun() }.buttonStyle(GlassButtonStyle(tint: Theme.dim))
-                    .keyboardShortcut("n", modifiers: .command)
             }
             if !model.savedMacro.isEmpty {
                 HStack(spacing: 6) {
-                    Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: 10, weight: .bold))
-                    Text("Saved as a trajectory — run the same task again and it replays with zero model calls.")
+                    Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: 10, weight: .semibold))
+                    Text("Saved as a trajectory. Run it again, or a variant of it, with zero model calls.")
                 }
-                .font(.system(size: 11.5)).foregroundStyle(Theme.write)
+                .font(.system(size: 11.5)).foregroundStyle(Theme.dim)
             }
         }
-        .padding(14)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(tint.opacity(0.07)))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(tint.opacity(0.25), lineWidth: 0.8))
+        .padding(16)
+        .card(model.status == "done" ? Theme.ok.opacity(0.22) : Theme.hair)
     }
-
-    private var tint: Color { model.status == "done" ? Theme.ok : model.status == "interrupted" ? Color.white : Theme.err }
 }
 
 private struct Stat: View {
@@ -726,8 +796,9 @@ private struct Stat: View {
     var label: String
     var color: Color = Theme.text
     var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(value).font(.system(size: 13, weight: .semibold)).monospacedDigit().foregroundStyle(color)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(value).font(.system(size: 14, weight: .semibold)).monospacedDigit().foregroundStyle(color)
+                .contentTransition(.numericText())
             Text(label).font(.system(size: 10)).foregroundStyle(Theme.faint)
         }
     }
@@ -747,11 +818,12 @@ private struct FooterBar: View {
                 TokenMeter(model: model).transition(.opacity)
             } else {
                 HStack(spacing: 5) {
-                    Keycap(text: "⏎"); Text("run").foregroundStyle(Theme.faint)
-                    Keycap(text: "esc").padding(.leading, 6); Text("hide").foregroundStyle(Theme.faint)
-                    Keycap(text: "⌥ Space").padding(.leading, 6); Text("hold to talk").foregroundStyle(Theme.faint)
+                    Keycap(text: "⏎"); Text("run")
+                    Keycap(text: "esc").padding(.leading, 8); Text("hide")
+                    Keycap(text: "⌥ Space").padding(.leading, 8); Text("hold to talk")
                 }
-                .font(.system(size: 11))
+                .font(.system(size: 11)).foregroundStyle(Theme.faint)
+                .transition(.opacity)
             }
         }
         .padding(.horizontal, 14)
@@ -765,28 +837,31 @@ private struct ProviderMenu: View {
 
     var body: some View {
         Menu {
-            ForEach(model.providers) { p in
-                Button {
-                    model.provider = p.id
-                } label: {
-                    if p.id == model.selectedProvider?.id {
-                        Label("\(p.label) — \(p.model)", systemImage: "checkmark")
-                    } else {
-                        Text("\(p.label) — \(p.model)" + (p.ready ? "" : "  (\(p.note.isEmpty ? "unavailable" : p.note))"))
+            Section("Ready") {
+                ForEach(model.providers.filter(\.ready)) { p in item(p) }
+            }
+            let rest = model.providers.filter { !$0.ready }
+            if !rest.isEmpty {
+                Section("Set up") {
+                    ForEach(rest) { p in
+                        Button(p.account != nil ? "Connect \(p.label)…" : "\(p.label) — \(p.note.isEmpty ? "unavailable" : p.note)") {
+                            if let a = p.account { model.connect(a) } else { model.onOpenSettings() }
+                        }
                     }
                 }
             }
             Divider()
-            Button("API keys & settings…") { model.onOpenSettings() }
+            Button("Accounts & keys…") { model.onOpenSettings() }
         } label: {
-            HStack(spacing: 6) {
-                Circle().fill(dotColor).frame(width: 6, height: 6)
-                Text(model.selectedProvider.map { "\($0.label) · \($0.model)" } ?? "Provider")
+            HStack(spacing: 7) {
+                PulseDot(color: dotColor, live: model.isRunning)
+                Text(model.selectedProvider.map { "\($0.label) · \(Fmt.model($0.model))" } ?? "Choose a model")
                     .font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.dim).lineLimit(1)
-                Image(systemName: "chevron.up.chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.faint)
+                Image(systemName: "chevron.up.chevron.down").font(.system(size: 7.5, weight: .bold)).foregroundStyle(Theme.faint)
             }
-            .padding(.horizontal, 9).padding(.vertical, 5)
-            .background(Capsule().fill(Color.white.opacity(0.06)))
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(Capsule().fill(Color.white.opacity(0.05)))
+            .overlay(Capsule().stroke(Theme.hair, lineWidth: 0.8))
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
@@ -794,9 +869,16 @@ private struct ProviderMenu: View {
         .disabled(model.isRunning)
     }
 
+    @ViewBuilder private func item(_ p: ProviderInfo) -> some View {
+        let name = "\(p.label) — \(p.model)" + (p.subscription ? "  · subscription" : "")
+        Button { model.provider = p.id } label: {
+            if p.id == model.selectedProvider?.id { Label(name, systemImage: "checkmark") } else { Text(name) }
+        }
+    }
+
     private var dotColor: Color {
         guard let p = model.selectedProvider else { return Theme.faint }
-        return p.ready ? (p.id == "demo" ? Theme.write : Theme.ok) : Theme.warn
+        return p.ready ? Theme.ok : Theme.warn
     }
 }
 
@@ -806,28 +888,27 @@ private struct ModeToggle: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            seg("auto", "Autonomous", "bolt.fill")
-            seg("confirm", "Ask before acting", "hand.raised.fill")
+            seg("auto", "Act without asking (risky commands still ask)")
+            seg("confirm", "Ask before every change")
         }
         .padding(2)
-        .background(Capsule().fill(Color.white.opacity(0.06)))
+        .background(Capsule().fill(Color.white.opacity(0.05)))
+        .overlay(Capsule().stroke(Theme.hair, lineWidth: 0.8))
         .disabled(model.isRunning)
-        .animation(Theme.spring, value: model.mode)
+        .animation(Theme.snappy, value: model.mode)
     }
 
-    private func seg(_ id: String, _ help: String, _ icon: String) -> some View {
+    private func seg(_ id: String, _ help: String) -> some View {
         let on = model.mode == id
         return Button { model.mode = id } label: {
-            HStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 8.5, weight: .bold))
-                Text(id == "auto" ? "Auto" : "Confirm").font(.system(size: 11, weight: .semibold))
-            }
-            .foregroundStyle(on ? Theme.text : Theme.faint)
-            .padding(.horizontal, 9).padding(.vertical, 3.5)
-            .background {
-                if on { Capsule().fill(Color.white.opacity(0.13)).matchedGeometryEffect(id: "seg", in: ns) }
-            }
-            .contentShape(Capsule())
+            Text(id == "auto" ? "Auto" : "Confirm")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(on ? Color.black : Theme.faint)
+                .padding(.horizontal, 10).padding(.vertical, 3.5)
+                .background {
+                    if on { Capsule().fill(Color.white.opacity(0.92)).matchedGeometryEffect(id: "seg", in: ns) }
+                }
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .help(help)
@@ -841,26 +922,26 @@ private struct TokenMeter: View {
     var body: some View {
         HStack(spacing: 12) {
             HStack(spacing: 5) {
-                Ring(value: model.totals.cachedShare, color: Theme.cached, size: 13, line: 2.2)
-                Text(Fmt.tok(model.totals.prompt)).fontWeight(.semibold).foregroundStyle(Theme.text.opacity(0.9))
+                Ring(value: model.totals.cachedShare, color: Theme.cached, size: 12, line: 1.8)
+                Text(Fmt.tok(model.totals.prompt)).fontWeight(.medium).foregroundStyle(Theme.text.opacity(0.85))
                     .contentTransition(.numericText())
-                Text("prompt").foregroundStyle(Theme.faint)
+                Text("in").foregroundStyle(Theme.faint)
             }
             .help("Prompt tokens; the ring is the share served from cache (\(Fmt.pct(model.totals.cachedShare)))")
             HStack(spacing: 4) {
-                Text(Fmt.tok(model.totals.output)).fontWeight(.semibold).foregroundStyle(Theme.output)
+                Text(Fmt.tok(model.totals.output)).fontWeight(.medium).foregroundStyle(Theme.text.opacity(0.85))
                     .contentTransition(.numericText())
                 Text("out").foregroundStyle(Theme.faint)
             }
             if model.kept > 0 {
                 HStack(spacing: 4) {
-                    Text(Fmt.tok(model.kept)).fontWeight(.semibold).foregroundStyle(Theme.cached)
+                    Text(Fmt.tok(model.kept)).fontWeight(.medium).foregroundStyle(Theme.cached.opacity(0.9))
                         .contentTransition(.numericText())
                     Text("kept out").foregroundStyle(Theme.faint)
                 }
                 .help("Tool output compressed away before it reached the model (\(Fmt.pct(model.keptShare)) of \(Fmt.tok(model.keptRaw)))")
             }
-            Text(Fmt.cost(model.cost)).fontWeight(.semibold).foregroundStyle(Theme.dim)
+            Text(Fmt.cost(model.cost)).fontWeight(.medium).foregroundStyle(Theme.dim)
                 .contentTransition(.numericText())
         }
         .font(.system(size: 11))

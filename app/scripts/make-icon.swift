@@ -1,4 +1,4 @@
-// Renders the app icon: a dark squircle with a spectrum infinity loop. Usage: swift make-icon.swift out.png
+// Renders the app icon: a black squircle with a white infinity loop. Usage: swift make-icon.swift out.png
 import AppKit
 
 let size: CGFloat = 1024
@@ -17,20 +17,18 @@ let inset: CGFloat = 100
 let body = CGRect(x: inset, y: inset, width: size - 2 * inset, height: size - 2 * inset)
 let shape = CGPath(roundedRect: body, cornerWidth: 185, cornerHeight: 185, transform: nil)
 ctx.saveGState()
-ctx.setShadow(offset: CGSize(width: 0, height: -14), blur: 36, color: rgb(0x000000, 0.45))
-ctx.addPath(shape); ctx.setFillColor(rgb(0x0B0D14)); ctx.fillPath()
+ctx.setShadow(offset: CGSize(width: 0, height: -14), blur: 36, color: rgb(0x000000, 0.5))
+ctx.addPath(shape); ctx.setFillColor(rgb(0x000000)); ctx.fillPath()
 ctx.restoreGState()
 ctx.saveGState()
 ctx.addPath(shape); ctx.clip()
-let bg = CGGradient(colorsSpace: cs, colors: [rgb(0x1A1F35), rgb(0x0A0C13)] as CFArray, locations: [0, 1])!
+// Near-black with the faintest lift toward the top, like a lit glass edge.
+let bg = CGGradient(colorsSpace: cs, colors: [rgb(0x161616), rgb(0x050505), rgb(0x000000)] as CFArray, locations: [0, 0.45, 1])!
 ctx.drawLinearGradient(bg, start: CGPoint(x: 0, y: size - inset), end: CGPoint(x: 0, y: inset), options: [])
-let glow = CGGradient(colorsSpace: cs, colors: [rgb(0x8B9DFF, 0.30), rgb(0x8B9DFF, 0)] as CFArray, locations: [0, 1])!
-ctx.drawRadialGradient(glow, startCenter: CGPoint(x: size / 2, y: size / 2), startRadius: 0,
-                       endCenter: CGPoint(x: size / 2, y: size / 2), endRadius: 420, options: [])
 
 // Lemniscate of Bernoulli.
 let path = CGMutablePath()
-let a: CGFloat = 300, cx = size / 2, cy = size / 2
+let a: CGFloat = 292, cx = size / 2, cy = size / 2
 for i in 0...720 {
     let t = CGFloat(i) / 720 * 2 * .pi
     let d = 1 + sin(t) * sin(t)
@@ -38,26 +36,23 @@ for i in 0...720 {
     i == 0 ? path.move(to: p) : path.addLine(to: p)
 }
 path.closeSubpath()
-let stroke = path.copy(strokingWithWidth: 74, lineCap: .round, lineJoin: .round, miterLimit: 10)
+let stroke = path.copy(strokingWithWidth: 62, lineCap: .round, lineJoin: .round, miterLimit: 10)
 
-// Soft bloom under the loop.
+// Soft white bloom under the loop.
 ctx.saveGState()
-ctx.setShadow(offset: .zero, blur: 60, color: rgb(0x2DD4BF, 0.55))
-ctx.addPath(stroke); ctx.setFillColor(rgb(0x8B9DFF, 0.9)); ctx.fillPath()
+ctx.setShadow(offset: .zero, blur: 54, color: rgb(0xFFFFFF, 0.28))
+ctx.addPath(stroke); ctx.setFillColor(rgb(0xFFFFFF)); ctx.fillPath()
 ctx.restoreGState()
 
-// Spectrum fill along x.
+// White, falling off to light gray toward the bottom for depth.
 ctx.saveGState()
 ctx.addPath(stroke); ctx.clip()
-let spec = CGGradient(colorsSpace: cs, colors: [rgb(0x8B9DFF), rgb(0x2DD4BF), rgb(0xA78BFA), rgb(0x8B9DFF)] as CFArray,
-                      locations: [0, 0.38, 0.72, 1])!
-ctx.drawLinearGradient(spec, start: CGPoint(x: cx - a, y: cy + 120), end: CGPoint(x: cx + a, y: cy - 120), options: [])
-let sheen = CGGradient(colorsSpace: cs, colors: [rgb(0xFFFFFF, 0.45), rgb(0xFFFFFF, 0)] as CFArray, locations: [0, 1])!
-ctx.drawLinearGradient(sheen, start: CGPoint(x: 0, y: cy + 160), end: CGPoint(x: 0, y: cy), options: [])
+let fill = CGGradient(colorsSpace: cs, colors: [rgb(0xFFFFFF), rgb(0xD9D9D9)] as CFArray, locations: [0, 1])!
+ctx.drawLinearGradient(fill, start: CGPoint(x: 0, y: cy + 160), end: CGPoint(x: 0, y: cy - 160), options: [])
 ctx.restoreGState()
 
 // Hairline rim.
-ctx.addPath(shape); ctx.setStrokeColor(rgb(0xFFFFFF, 0.10)); ctx.setLineWidth(3); ctx.strokePath()
+ctx.addPath(shape); ctx.setStrokeColor(rgb(0xFFFFFF, 0.12)); ctx.setLineWidth(3); ctx.strokePath()
 ctx.restoreGState()
 
 NSGraphicsContext.current = nil
