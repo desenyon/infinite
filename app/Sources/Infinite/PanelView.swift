@@ -1,13 +1,21 @@
 import SwiftUI
 
+/// Request our natural height independently of the height AppKit can grant.
+/// The middle scroll view yields space first on a short display.
 private struct HeightKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value += nextValue() }
 }
 
-private struct BodyHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+enum ComposerAnchor: Hashable {
+    case approval(Int), question, answer, bottom
+
+    static func destination(firstApproval: Int?, asking: Bool, finished: Bool, inspecting: Bool) -> Self? {
+        if let firstApproval { return .approval(firstApproval) }
+        if asking { return .question }
+        if finished { return .answer }
+        return inspecting ? nil : .bottom
+    }
 }
 
 // MARK: - Root
@@ -18,30 +26,40 @@ struct PanelView: View {
     var onHide: () -> Void
     @FocusState private var inputFocused: Bool
     @FocusState private var replyFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduce
 
     var body: some View {
         VStack(spacing: 0) {
             InputBar(model: model, focused: $inputFocused)
+                .fixedSize(horizontal: false, vertical: true)
+                .background(GeometryReader { g in Color.clear.preference(key: HeightKey.self, value: g.size.height) })
             Hairline()
             if showsBody {
                 BodyView(model: model, replyFocused: $replyFocused)
+                    .layoutPriority(-1)
                     .transition(.opacity)
                 Hairline()
             }
             FooterBar(model: model)
         }
         .frame(maxWidth: Layout.width)
-        .fixedSize(horizontal: false, vertical: true)
-        .background(GeometryReader { g in Color.clear.preference(key: HeightKey.self, value: g.size.height) })
-        .onPreferenceChange(HeightKey.self) { h in onHeight(h) }
+        .onPreferenceChange(HeightKey.self) { h in
+            if h > 0 { onHeight(ceil(h) + 40 + (showsBody ? 2 : 1)) }
+        }
         .frame(maxHeight: .infinity, alignment: .top)
         .environment(\.colorScheme, .dark)
         .tint(.white)
-        .onExitCommand { onHide() }
+        .onExitCommand {
+            if model.showHistory && !model.hasRun {
+                model.showHistory = false
+                inputFocused = true
+            } else { onHide() }
+        }
         .onChange(of: model.focusTick) { inputFocused = true }
         .onChange(of: model.replyFocusTick) { replyFocused = true }
         .onAppear { inputFocused = true }
         .animation(Theme.spring, value: showsBody)
+        .transaction { if reduce { $0.disablesAnimations = true; $0.animation = nil } }
     }
 
     private var showsBody: Bool {
@@ -57,8 +75,9 @@ private struct InputBar: View {
     var focused: FocusState<Bool>.Binding
 
     var body: some View {
-        HStack(spacing: 14) {
-            Astra(active: model.isRunning && !model.needsUser).frame(width: 34, height: 24)
+        HStack(spacing: 10) {
+            Astra(active: model.listening || (model.isRunning && !model.needsUser))
+                .frame(width: 32, height: 22)
             ZStack(alignment: .leading) {
                 if model.draft.isEmpty {
                     Text(placeholder)
@@ -69,8 +88,12 @@ private struct InputBar: View {
                         .contentTransition(.opacity)
                         .animation(Theme.quick, value: placeholder)
                 }
-                TextField("", text: Binding(get: { model.draft }, set: { model.draft = $0 }))
+                TextField("Task", text: Binding(get: { model.draft }, set: { model.draft = $0 }),
+                          prompt: Text(""), axis: .vertical)
                     .textFieldStyle(.plain)
+                    .lineLimit(1...4)
+                    .accessibilityLabel("Task")
+                    .accessibilityHint("Return to send, Shift Return for a new line")
                     .font(.system(size: 19, weight: .regular))
                     .foregroundStyle(Theme.text)
                     .focused(focused)
@@ -100,11 +123,26 @@ private struct InputBar: View {
                     .buttonStyle(.plain).keyboardShortcut("r", modifiers: .command)
                     .accessibilityLabel("Recent tasks and examples").help("Recent tasks and examples (⌘ R)")
                 }
+                if !model.listening && !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Button { model.submit() } label: {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 14, weight: .semibold))
+                            .frame(width: 30, height: 30)
+                            .foregroundStyle(.black)
+                            .background(Color(hex: 0xC1DEFF), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(model.hostState != .ready)
+                    .accessibilityLabel("Send task")
+                    .help("Send task (⌘ Return)")
+                }
                 MicButton(model: model).transition(.opacity.combined(with: .scale(scale: 0.94)))
             }
         }
-        .padding(.horizontal, 20)
-        .frame(height: 62)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 16)
+        .frame(minHeight: 62)
         .animation(Theme.snappy, value: model.isRunning)
     }
 
@@ -142,7 +180,8 @@ private struct MicButton: View {
         .buttonStyle(.plain)
         .onHover { hover.wrappedValue = $0 }
         .animation(Theme.quick, value: hover.wrappedValue)
-        .help("Dictate (hold ⌥Space anywhere)")
+        .accessibilityLabel(model.listening ? "Finish dictation" : "Dictate a draft")
+        .help(model.listening ? "Finish dictation" : "Dictate a draft for review")
     }
 }
 
@@ -151,11 +190,11 @@ private struct MicButton: View {
 private struct BodyView: View {
     let model: AppModel
     var replyFocused: FocusState<Bool>.Binding
-    private let contentHeight = State(initialValue: CGFloat(80))
+    @Environment(\.accessibilityReduceMotion) private var reduce
 
     var body: some View {
         ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
+            ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 14) {
                     Banners(model: model)
                     if model.hasRun {
@@ -163,17 +202,25 @@ private struct BodyView: View {
                     } else if model.showHistory {
                         IdleView(model: model)
                     }
-                    Color.clear.frame(height: 1).id("bottom")
+                    Color.clear.frame(height: 1).id(ComposerAnchor.bottom)
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 16)
                 .padding(.bottom, 12)
-                .background(GeometryReader { g in Color.clear.preference(key: BodyHeightKey.self, value: g.size.height) })
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(GeometryReader { g in
+                    Color.clear.preference(key: HeightKey.self, value: min(Layout.maxBody, g.size.height))
+                })
             }
-            .frame(height: min(contentHeight.wrappedValue, Layout.maxBody))
-            .onPreferenceChange(BodyHeightKey.self) { h in contentHeight.wrappedValue = h }
-            .onChange(of: model.scrollTick) {
-                withAnimation(.easeOut(duration: 0.24)) { proxy.scrollTo("bottom", anchor: .bottom) }
+            .frame(maxHeight: Layout.maxBody)
+            .onChange(of: model.scrollTick, initial: true) {
+                guard model.hasRun, let destination = ComposerAnchor.destination(
+                    firstApproval: model.approvals.first?.id, asking: model.question != nil,
+                    finished: model.phase == .finished, inspecting: !model.expanded.isEmpty
+                ) else { return }
+                withAnimation(reduce ? nil : .easeOut(duration: 0.16)) {
+                    proxy.scrollTo(destination, anchor: destination == .bottom ? .bottom : .top)
+                }
             }
         }
     }
@@ -261,11 +308,11 @@ private struct IdleView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 6) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 158), spacing: 8)], alignment: .leading, spacing: 8) {
                 ForEach(ideas, id: \.1) { icon, text in
                     Button {
                         if text == "Run the demo" {
-                            model.provider = "demo"; model.draft = ""; model.submit()
+                            model.runDemo()
                         } else {
                             model.draft = text; model.focusTick += 1
                         }
@@ -316,7 +363,7 @@ private struct RecentRow: View {
                         .font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundStyle(Theme.cached.opacity(0.85))
                         .help("Share of tool output kept out of the model's context")
                 }
-                Text(run.steps == 0 && run.status == "done" ? "replayed" : "\(Fmt.tok(run.prompt + run.output)) tok")
+                Text(Receipt.historyUsage(provider: run.provider, tokens: run.prompt + run.output))
                     .font(.system(size: 11)).monospacedDigit().foregroundStyle(Theme.faint)
                 Text(Fmt.ago(run.date)).font(.system(size: 11)).monospacedDigit().foregroundStyle(Theme.ghost)
                     .frame(width: 28, alignment: .trailing)
@@ -361,12 +408,13 @@ private struct RunView: View {
                     if model.turn > 1 {
                         Image(systemName: "arrow.turn.down.right")
                             .font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.faint)
-                            .help("Follow-up in the same session: everything above is read from the prompt cache")
+                            .help("Follow-up in the same conversation")
                     }
                     Text(model.runTask)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Theme.text)
-                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
                     Spacer(minLength: 8)
                     RunStatus(model: model)
                 }
@@ -393,11 +441,21 @@ private struct RunView: View {
                     .transition(.opacity)
                 }
             }
-            ForEach(model.approvals) { a in ApprovalCard(approval: a, model: model).transition(Theme.rise) }
-            if let q = model.question {
-                AskCard(question: q, model: model, focused: replyFocused).transition(Theme.rise)
+            if !model.desktopWait.isEmpty {
+                Label("Waiting for desktop access · " + model.desktopWait, systemImage: "macwindow")
+                    .font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.warn)
+                Text("Select this Infinite and pull out any tucked windows to continue.")
+                    .font(.system(size: 12)).foregroundStyle(Theme.dim)
             }
-            if model.phase == .finished { FinalCard(model: model).transition(Theme.rise) }
+            ForEach(model.approvals) { a in
+                ApprovalCard(approval: a, model: model)
+                    .id(ComposerAnchor.approval(a.id)).transition(Theme.rise)
+            }
+            if let q = model.question {
+                AskCard(question: q, model: model, focused: replyFocused)
+                    .id(ComposerAnchor.question).transition(Theme.rise)
+            }
+            if model.phase == .finished { FinalCard(model: model).id(ComposerAnchor.answer).transition(Theme.rise) }
         }
         .animation(Theme.spring, value: model.steps.count)
         .animation(Theme.spring, value: model.approvals)
@@ -684,7 +742,7 @@ private struct ApprovalCard: View {
                 PulseDot(color: Theme.warn, live: true)
                 Text(title).font(.system(size: 12.5, weight: .medium)).foregroundStyle(Theme.text)
             }
-            Text(approval.command)
+            Text(verbatim: approval.command)
                 .font(Theme.mono(12))
                 .foregroundStyle(Theme.text)
                 .textSelection(.enabled)
@@ -697,12 +755,15 @@ private struct ApprovalCard: View {
                 Spacer()
                 Button("Deny") { model.approve(approval, false) }
                     .buttonStyle(GlassButtonStyle())
-                    .keyboardShortcut(.escape, modifiers: [])
+                    .keyboardShortcut(model.approvals.count == 1 ? KeyboardShortcut(.escape, modifiers: []) : nil)
                 Button { model.approve(approval, true) } label: {
-                    HStack(spacing: 6) { Text("Allow"); Text("⌘⏎").opacity(0.5) }
+                    HStack(spacing: 6) {
+                        Text("Allow")
+                        if model.approvals.count == 1 { Text("⌘⏎").opacity(0.65) }
+                    }
                 }
                 .buttonStyle(GlassButtonStyle(prominent: true))
-                .keyboardShortcut(.return, modifiers: .command)
+                .keyboardShortcut(model.approvals.count == 1 ? KeyboardShortcut(.return, modifiers: .command) : nil)
             }
         }
         .padding(14)
@@ -735,7 +796,8 @@ private struct AskCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 8) {
-                TextField("Reply", text: Binding(get: { model.reply }, set: { model.reply = $0 }))
+                TextField("Reply", text: Binding(get: { model.reply }, set: { model.reply = $0 }), axis: .vertical)
+                    .lineLimit(1...4)
                     .textFieldStyle(.plain)
                     .font(.system(size: 13))
                     .focused(focused)
@@ -745,7 +807,7 @@ private struct AskCard: View {
                     .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Theme.hair, lineWidth: 0.8))
                 Button("Send") { model.sendReply() }
                     .buttonStyle(GlassButtonStyle(prominent: true))
-                    .disabled(model.reply.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(model.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(14)
@@ -755,58 +817,97 @@ private struct AskCard: View {
 
 private struct FinalCard: View {
     let model: AppModel
+    private let copied = State(initialValue: false)
+    private let expanded = State(initialValue: false)
 
     var body: some View {
+        let receipt = model.receipt
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(model.receipt.billing)
-                Text("·")
-                Text(model.receipt.evidence).foregroundStyle(model.receipt.verified > 0 ? Theme.ok : Theme.dim)
-                if model.estimated { Text("· Usage estimated") }
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(receipt.billing).foregroundStyle(Theme.text)
+                    Text(receipt.evidence).foregroundStyle(receipt.verified > 0 ? Theme.ok : Theme.dim)
+                }
+                .font(.system(size: 12, weight: .medium))
+                .accessibilityElement(children: .combine)
+                Spacer(minLength: 0)
+                if !model.answer.isEmpty {
+                    Button {
+                        let board = NSPasteboard.general
+                        board.clearContents()
+                        copied.wrappedValue = board.setString(model.answer, forType: .string)
+                    } label: {
+                        Image(systemName: copied.wrappedValue ? "checkmark" : "doc.on.doc")
+                            .frame(width: 16, height: 16)
+                    }
+                    .accessibilityLabel(copied.wrappedValue ? "Answer copied" : "Copy answer")
+                    .help("Copy answer (⇧ ⌘ C)")
+                    .keyboardShortcut("c", modifiers: [.shift, .command])
+                    .buttonStyle(GlassButtonStyle())
+                    .task(id: copied.wrappedValue) {
+                        if copied.wrappedValue {
+                            try? await Task.sleep(for: .seconds(2))
+                            if !Task.isCancelled { copied.wrappedValue = false }
+                        }
+                    }
+                }
+                Button("New") { model.clearRun() }
+                    .buttonStyle(GlassButtonStyle())
+                    .keyboardShortcut("n", modifiers: .command)
+                    .help("Start a new conversation (⌘ N)")
             }
-            .font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.dim)
             if !model.answer.isEmpty {
-                Text(model.answer)
-                    .font(.system(size: 13.5))
+                Text(verbatim: model.answer)
+                    .font(.system(size: 14))
                     .foregroundStyle(Theme.text)
                     .textSelection(.enabled)
-                    .lineSpacing(2)
+                    .lineSpacing(3)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Hairline()
-            HStack(alignment: .bottom, spacing: 18) {
-                if let fa = model.firstAction {
-                    Stat(value: fa < 1 ? "\(Int(fa * 1000)) ms" : Fmt.secs(fa), label: "to first action")
-                }
-                Stat(value: Fmt.secs(model.elapsed), label: "total")
-                let calls = model.receipt.calls
-                Stat(value: "\(calls)", label: calls == 1 ? "model call" : "model calls")
-                if calls > 0 {
-                    Stat(value: Fmt.tok(model.totals.prompt), label: "prompt")
-                Stat(value: Fmt.pct(model.totals.cachedShare), label: "cached", color: Theme.cached)
-                if model.kept > 0 { Stat(value: Fmt.tok(model.kept), label: "kept out", color: Theme.cached) }
-                }
-                if let cost = model.cost { Stat(value: Fmt.cost(cost), label: "est. cost") }
-                Spacer(minLength: 4)
-                VStack(alignment: .trailing, spacing: 6) {
-                    Button("New") { model.clearRun() }.buttonStyle(GlassButtonStyle())
-                        .keyboardShortcut("n", modifiers: .command)
-                    if model.canFollowUp && !model.lastWasVoice {
-                        HStack(spacing: 4) { Keycap(text: "⏎"); Text("follow up") }
-                            .font(.system(size: 10.5)).foregroundStyle(Theme.faint)
-                    }
-                }
+            DisclosureGroup(isExpanded: expanded.projectedValue) {
+                ReceiptDetails(receipt: receipt, totals: model.totals, first: model.firstAction,
+                               kept: model.kept, cost: model.cost)
+                    .padding(.top, 10)
+            } label: {
+                Text(receipt.summary(elapsed: model.elapsed))
+                    .font(.system(size: 12, weight: .medium)).monospacedDigit()
+                    .foregroundStyle(Theme.dim)
             }
             if !model.savedMacro.isEmpty {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: 10, weight: .semibold))
-                    Text("Saved as a trajectory. Run it again, or a variant of it, with zero model calls.")
-                }
-                .font(.system(size: 11.5)).foregroundStyle(Theme.dim)
+                Label("Saved as a trajectory", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 12)).foregroundStyle(Theme.dim)
             }
         }
         .padding(16)
-        .card(model.status == "done" ? Theme.ok.opacity(0.22) : Theme.hair)
+        .card()
+    }
+}
+
+struct ReceiptDetails: View {
+    let receipt: Receipt
+    let totals: Usage
+    let first: Double?
+    let kept: Int
+    let cost: Double?
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 12, alignment: .leading)],
+                  alignment: .leading, spacing: 12) {
+            if let first {
+                Stat(value: Receipt.duration(first), label: "first action")
+            }
+            Stat(value: "\(receipt.calls)", label: receipt.calls == 1 ? "model call" : "model calls")
+            if receipt.calls > 0 {
+                Stat(value: Fmt.tok(totals.prompt), label: "input tokens")
+                Stat(value: Fmt.tok(totals.output), label: "output tokens")
+                Stat(value: Fmt.pct(totals.cachedShare), label: "cached")
+                if kept > 0 { Stat(value: Fmt.tok(kept), label: "kept out") }
+            }
+            if let cost, receipt.showsCost {
+                Stat(value: Fmt.cost(cost), label: "est. cost")
+            }
+        }
     }
 }
 
@@ -818,8 +919,9 @@ private struct Stat: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(value).font(.system(size: 14, weight: .semibold)).monospacedDigit().foregroundStyle(color)
                 .contentTransition(.numericText())
-            Text(label).font(.system(size: 10)).foregroundStyle(Theme.faint)
+            Text(label).font(.system(size: 11)).foregroundStyle(Theme.dim)
         }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -829,16 +931,23 @@ private struct FooterBar: View {
     let model: AppModel
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             ProviderMenu(model: model)
-            ModeToggle(model: model)
-            Spacer(minLength: 8)
-            if model.hasRun {
-                TokenMeter(model: model).transition(.opacity)
-            } else {
-                Text("Hold ⌥ Space to talk")
-                    .font(.system(size: 12)).foregroundStyle(Theme.faint)
-                .transition(.opacity)
+                .frame(minWidth: 84, maxWidth: 256, alignment: .leading)
+            ModeToggle(model: model).fixedSize()
+            Spacer(minLength: 0)
+            ViewThatFits(in: .horizontal) {
+                if model.hasRun {
+                    TokenMeter(model: model).fixedSize()
+                    Text(Receipt.historyUsage(provider: model.runProvider,
+                                              tokens: model.totals.prompt + model.totals.output))
+                        .font(.system(size: 11)).monospacedDigit()
+                        .foregroundStyle(Theme.dim).fixedSize()
+                } else {
+                    Text("Hold ⌥ Space to talk").font(.system(size: 12))
+                        .foregroundStyle(Theme.faint).fixedSize()
+                }
+                Color.clear.frame(width: 0, height: 0)
             }
         }
         .padding(.horizontal, 14)
@@ -870,7 +979,7 @@ private struct ProviderMenu: View {
         } label: {
             HStack(spacing: 7) {
                 PulseDot(color: dotColor, live: model.isRunning)
-                Text(model.selectedProvider.map { $0.id == "native" ? "Native · no model" : "\($0.label) · \(Fmt.model($0.model))" } ?? "Choose a model")
+                Text(providerTitle)
                     .font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.dim).lineLimit(1)
                 Image(systemName: "chevron.up.chevron.down").font(.system(size: 7.5, weight: .bold)).foregroundStyle(Theme.faint)
             }
@@ -880,8 +989,19 @@ private struct ProviderMenu: View {
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
-        .fixedSize()
         .disabled(model.isRunning)
+        .help(providerTitle)
+        .accessibilityLabel("Provider, " + providerTitle)
+    }
+
+    private var providerTitle: String {
+        if model.isRunning && !model.runProvider.isEmpty {
+            if model.runProvider == "native" { return "On device" }
+            if model.runProvider == "demo" { return "Demo" }
+        }
+        guard let selection = model.selectedProvider else { return "Choose a model" }
+        if selection.id == "native" { return "On device" }
+        return selection.model.isEmpty ? selection.label : "\(selection.label) · \(Fmt.model(selection.model))"
     }
 
     @ViewBuilder private func item(_ p: ProviderInfo) -> some View {
@@ -926,6 +1046,7 @@ private struct ModeToggle: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
         .help(help)
     }
 }
@@ -956,8 +1077,10 @@ private struct TokenMeter: View {
                 }
                 .help("Tool output compressed away before it reached the model (\(Fmt.pct(model.keptShare)) of \(Fmt.tok(model.keptRaw)))")
             }
-            Text(Fmt.cost(model.cost)).fontWeight(.medium).foregroundStyle(Theme.dim)
-                .contentTransition(.numericText())
+            if let cost = model.cost, model.receipt.showsCost {
+                Text(Fmt.cost(cost)).fontWeight(.medium).foregroundStyle(Theme.dim)
+                    .contentTransition(.numericText())
+            }
         }
         .font(.system(size: 11))
         .monospacedDigit()

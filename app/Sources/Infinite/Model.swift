@@ -273,7 +273,10 @@ final class AppModel {
     var kept: Int { max(0, keptRaw - keptSent) }
     var keptShare: Double { keptRaw > 0 ? Double(kept) / Double(keptRaw) : 0 }
     /// Enter now continues the conversation instead of starting over.
-    var canFollowUp: Bool { phase == .finished && sessionActive && hostState == .ready }
+    var canFollowUp: Bool {
+        phase == .finished && sessionActive && hostState == .ready
+            && (runProvider != "demo" || selectedProvider?.id == "demo")
+    }
 
     var selectedProvider: ProviderInfo? {
         providers.first { $0.id == provider } ?? providers.first { $0.id == defaultProvider }
@@ -315,10 +318,19 @@ final class AppModel {
     private(set) var lastWasVoice = false
 
     func submit(spoken: String? = nil) {
+        submit(spoken: spoken, demo: false)
+    }
+
+    /// A sample should neither replace the draft nor change the shared account.
+    func runDemo() {
+        submit(spoken: nil, demo: true)
+    }
+
+    private func submit(spoken: String?, demo: Bool) {
         let voice = spoken != nil
-        let task = (spoken ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
+        let task = demo ? "" : (spoken ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !isRunning, hostState == .ready else { return }
-        let pid = selectedProvider?.id ?? "demo"
+        let pid = demo ? "demo" : (selectedProvider?.id ?? "demo")
         guard !task.isEmpty || pid == "demo" else { return }
         if let p = selectedProvider, !p.ready, pid != "demo" {
             error = p.keyEnv.map { "\(p.label) needs an API key — add it in Settings (or export \($0))." }
@@ -341,7 +353,8 @@ final class AppModel {
         runTask = task.isEmpty ? "Demo: investigate last night's incident logs" : task
         phase = .running
         startedAt = Date()
-        var msg = message("start")
+        if demo { runProvider = "demo" }
+        var msg = message("start", providerID: pid)
         msg["task"] = task
         if follow { msg["follow_up"] = true }
         if voice {
@@ -349,13 +362,13 @@ final class AppModel {
             msg["allow_code"] = false
             msg["allow_pointer"] = false
             msg.removeValue(forKey: "context_pid")
-        } else { draft = "" }
+        } else if !demo { draft = "" }
         send(msg)
         onRunStart()
     }
 
-    private func message(_ type: String) -> JSON {
-        let pid = selectedProvider?.id ?? "demo"
+    private func message(_ type: String, providerID: String? = nil) -> JSON {
+        let pid = providerID ?? selectedProvider?.id ?? "demo"
         var msg: JSON = ["type": type, "provider": pid, "mode": mode, "cwd": workdir, "cache_ttl": "5m"]
         msg["allow_code"] = UserDefaults.standard.bool(forKey: "allowCode")
         msg["allow_pointer"] = UserDefaults.standard.bool(forKey: "allowPointer")
