@@ -16,10 +16,8 @@ _BROWSER = r"(?:google )?chrome"
 _PROFILE = (r"(?:find|look up|search for|open|go to|take me to|show(?: me)?|pull up|navigate to)"
             r" my linked[ -]?in(?: profile| page)?")
 _REQUEST = re.compile(
-    r"(?:(?:can|could|would) you )?(?:please )?"
     rf"(?:(?:open(?: up)?|launch|start|go to) {_BROWSER}(?:[,.]? (?:and(?: then)?|then)|[,.]) {_PROFILE}"
     rf"|{_PROFILE} (?:in|on|using) {_BROWSER}|(?:in|on|using) {_BROWSER},? {_PROFILE})"
-    r"(?:,? please)?[.?!]?"
 )
 
 
