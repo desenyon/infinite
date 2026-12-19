@@ -19,6 +19,7 @@ def desktop(tmp_path, monkeypatch):
     reg.loaded.update({"ax", "screen"})
     click = Mock()
     monkeypatch.setattr(screen, "click", click)
+    monkeypatch.setattr(screen, "unobstructed", lambda *_: True)
     yield reg, click
     reg.close()
 
@@ -38,7 +39,7 @@ def test_last_resort_bound_to_window_and_one_approval(desktop, monkeypatch):
     win = ("Canvas", 123, 42, (100, 200, 300, 400))
     monkeypatch.setattr(screen, "front_window", lambda: win)
     monkeypatch.setattr(screen, "inspect_target", lambda ctx, name, label: None)
-    monkeypatch.setattr(screen, "ocr_region", lambda ctx, region: screen.Result("star"))
+    monkeypatch.setattr(screen, "ocr_region", lambda ctx, region: screen.Result("120,210 star"))
     assert run(reg, 'screen fallback "star"').ok
     assert run(reg, "screen click 120 210").ok
     assert approvals == ["pointer"]
@@ -81,3 +82,21 @@ def test_partial_and_policy_denied_write(desktop, tmp_path):
     reg.ctx.policy = Policy.from_dict({"commands": {"deny": ["write test"]}})
     assert not run(reg, "write test <<E\noops\nE").ok
     assert not (tmp_path / "test").exists()
+
+
+def test_pointer_needs_unique_still_visible_text(desktop, monkeypatch):
+    reg, click = desktop
+    reg.ctx.review = lambda *_: True
+    monkeypatch.setattr(screen, "front_window", lambda: ("Canvas", 123, 42, (0, 0, 300, 400)))
+    monkeypatch.setattr(screen, "inspect_target", lambda *_: None)
+    observation = "20,30 Save"
+    monkeypatch.setattr(screen, "ocr_region", lambda *_: screen.Result(observation))
+    monkeypatch.setattr(screen, "unobstructed", lambda *_: True, raising=False)
+    assert run(reg, "screen fallback Save").ok
+    assert not run(reg, "screen click 270 310").ok
+    assert run(reg, "screen fallback Save").ok
+    observation = "20,30 Delete"
+    assert not run(reg, "screen click 20 30").ok
+    observation = "20,30 Save\n90,70 Save"
+    assert not run(reg, "screen fallback Save").ok
+    click.assert_not_called()

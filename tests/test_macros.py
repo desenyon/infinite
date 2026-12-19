@@ -58,3 +58,15 @@ def test_variant_copies_with_zero_model_calls(tmp_path):
     res2 = b.run("Copy ./src/f3.txt to ./out_b")
     assert res2.model == "native" and prov2.calls == [] and res2.usage.prompt == 0
     assert (tmp_path / "out_b" / "f3.txt").read_text() == "3"
+
+
+def test_index_keeps_working_across_process_updates(tmp_path, monkeypatch):
+    from infinite.macros import MacroStore
+    a, b = MacroStore(str(tmp_path)), MacroStore(str(tmp_path))
+    b.save("first", "one", ["ls"])
+    assert a.match("one")
+    with monkeypatch.context() as m:
+        m.setattr(a, "all", lambda: (_ for _ in ()).throw(AssertionError("rescanned")))
+        assert not a.match("unrelated")
+    b.save("first", "two", ["ls"])
+    assert a.match("two") and not a.match("one")

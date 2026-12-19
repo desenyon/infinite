@@ -35,6 +35,7 @@ class Result:
     raw_tokens: int = 0  # size before compression/diffing (for savings accounting)
     replay: str | None = None  # stable re-executable form for macros ("" = skip on replay)
     verified: bool = False
+    data: dict = field(default_factory=dict)
     observe: bool = False  # pure observation; skipped when replaying a macro
 
 
@@ -175,6 +176,8 @@ class Registry:
         return Result("\n".join(out), observe=True, replay="")
 
     def execute(self, action: Action) -> Result:
+        if action.name != "screen" or action.args[:1] != ["click"]:
+            self.ctx.state.pop("pointer", None)
         if action.partial or self.ctx.cancelled():
             return Result("partial or cancelled action", ok=False)
         if action.name == "use":
@@ -184,10 +187,9 @@ class Registry:
             return Result(f"unknown command {action.name!r}", ok=False)
         ts, tool, sub = hit
         ctx = self.ctx
-        if tool.name != "screen click":
-            ctx.state.pop("pointer", None)
         verdict = ctx.policy.verdict(action.raw) if ctx.policy else None
         if verdict and verdict[0] == "deny":
+            ctx.state.pop("pointer", None)
             return Result("denied by policy", ok=False)
         if ts.name in {"shell", "term", "app"} and re.search(
                 r"\b(pyautogui|cliclick|CGEventPost|CGEventCreateMouseEvent|MouseClick|pynput)\b"

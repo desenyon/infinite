@@ -1,0 +1,254 @@
+{
+  "python": "3.13.16",
+  "system": "Darwin",
+  "macos": "27.2",
+  "machine": "arm64",
+  "encoder": "heuristic",
+  "immediate": {
+    "spawn_to_ready": {
+      "median_ms": 37.578,
+      "samples_ms": [
+        39.732,
+        38.164,
+        37.298,
+        37.936,
+        36.47,
+        37.727,
+        37.578,
+        37.328,
+        36.519,
+        38.74,
+        37.409
+      ]
+    },
+    "start_to_action": {
+      "median_ms": 30.321,
+      "samples_ms": [
+        37.967,
+        30.03,
+        74.461,
+        30.986,
+        29.14,
+        30.887,
+        29.646,
+        30.011,
+        29.788,
+        31.681,
+        30.321
+      ]
+    },
+    "start_to_finish": {
+      "median_ms": 126.873,
+      "samples_ms": [
+        126.873,
+        120.912,
+        147.991,
+        124.981,
+        126.034,
+        128.805,
+        123.471,
+        125.268,
+        128.549,
+        127.389,
+        127.452
+      ]
+    },
+    "errors": []
+  },
+  "after_probes": {
+    "spawn_to_ready": {
+      "median_ms": 37.577,
+      "samples_ms": [
+        37.577,
+        36.875,
+        37.366,
+        37.697,
+        37.81,
+        38.236,
+        37.233,
+        39.753,
+        37.357,
+        37.145,
+        37.942
+      ]
+    },
+    "start_to_action": {
+      "median_ms": 18.846,
+      "samples_ms": [
+        18.76,
+        20.378,
+        19.091,
+        18.52,
+        18.826,
+        18.38,
+        19.958,
+        19.882,
+        18.846,
+        18.025,
+        19.192
+      ]
+    },
+    "start_to_finish": {
+      "median_ms": 75.071,
+      "samples_ms": [
+        74.121,
+        74.003,
+        74.411,
+        109.695,
+        73.198,
+        75.611,
+        78.617,
+        75.171,
+        75.074,
+        72.701,
+        75.071
+      ]
+    },
+    "errors": []
+  },
+  "timings": {
+    "shell_1MiB_before_compression": {
+      "median_ms": 1.885,
+      "samples_ms": [
+        3.903,
+        1.994,
+        1.856,
+        1.885,
+        1.79
+      ]
+    },
+    "shell_2MiB_before_compression": {
+      "median_ms": 2.137,
+      "samples_ms": [
+        2.205,
+        2.144,
+        1.971,
+        2.137,
+        2.12
+      ]
+    },
+    "shell_4MiB_before_compression": {
+      "median_ms": 2.699,
+      "samples_ms": [
+        3.171,
+        2.699,
+        2.819,
+        2.601,
+        2.526
+      ]
+    },
+    "cold_miss_100_templates": {
+      "median_ms": 7.049
+    },
+    "miss_100_templates": {
+      "median_ms": 0.008,
+      "samples_ms": [
+        0.017,
+        0.009,
+        0.008,
+        0.008,
+        0.007,
+        0.007,
+        0.008
+      ]
+    },
+    "cold_miss_1000_templates": {
+      "median_ms": 62.63
+    },
+    "miss_1000_templates": {
+      "median_ms": 0.059,
+      "samples_ms": [
+        0.07,
+        0.06,
+        0.06,
+        0.059,
+        0.059,
+        0.059,
+        0.059
+      ]
+    },
+    "parse_200_prefixes": {
+      "median_ms": 46.484,
+      "samples_ms": [
+        47.446,
+        46.805,
+        46.46,
+        46.484,
+        46.522,
+        46.4,
+        46.474
+      ]
+    },
+    "parse_200_incremental": {
+      "median_ms": 0.545,
+      "samples_ms": [
+        0.578,
+        0.547,
+        0.547,
+        0.538,
+        0.544,
+        0.545,
+        0.538
+      ]
+    },
+    "parse_200_once": {
+      "median_ms": 0.461,
+      "samples_ms": [
+        0.473,
+        0.461,
+        0.462,
+        0.454,
+        0.458,
+        0.455,
+        0.467
+      ]
+    }
+  },
+  "outcomes": {
+    "token_cap_1": {
+      "status": "limit",
+      "calls": 0,
+      "tokens": 0,
+      "synthetic_usd": null
+    },
+    "usd_cap_0.01": {
+      "status": "limit",
+      "calls": 0,
+      "tokens": 0,
+      "synthetic_usd": null
+    },
+    "source_blue": {
+      "status": "done",
+      "replay": false,
+      "saved": "blue"
+    },
+    "source_green": {
+      "status": "done",
+      "replay": false,
+      "saved": "green"
+    },
+    "one_long_line": {
+      "budget": 1200,
+      "estimated_tokens": 1038
+    },
+    "compressed_statuses": "status 200\nstatus 503\nstatus 200",
+    "follow_up": {
+      "requested_tokens": 1,
+      "active_tokens": 1
+    }
+  },
+  "web_follow_up": [
+    {
+      "command": "open",
+      "ok": true,
+      "signup": true,
+      "error": null
+    },
+    {
+      "command": "snap",
+      "ok": true,
+      "signup": true,
+      "error": null
+    }
+  ]
+}

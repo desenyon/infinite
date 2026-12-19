@@ -173,9 +173,11 @@ def _find_app(name: str | None):
         for pred in (lambda a: (a.localizedName() or "").lower() == low,
                      lambda a: (a.bundleIdentifier() or "").lower() == low,
                      lambda a: (a.localizedName() or "").lower().startswith(low)):
-            for a in apps:
-                if pred(a):
-                    return a
+            matches = [a for a in apps if pred(a)]
+            if len(matches) > 1:
+                raise UsageError("ambiguous application, use a unique bundle identifier")
+            if matches:
+                return matches[0]
     raise UsageError(f"no running app {name!r}; try `ax apps` or `ax open {name}`")
 
 
@@ -213,6 +215,7 @@ class Walk:
     def node(self, el, key: str, depth: int, indent: int, a: dict | None = None, parent_label: str = ""):
         # Web/Electron DOMs nest dozens of unlabeled wrappers: limit *visible* depth, not raw depth.
         if indent > self.max_depth or depth > 80:
+            self.truncated += 1
             return
         if self.count >= self.max_nodes or self.chars >= self.max_chars:
             self.truncated += 1  # stop descending: walking hidden subtrees costs IPC per node
@@ -234,6 +237,9 @@ class Walk:
                 self.chars += len(line) + 1
         seen: dict[str, int] = {}
         for child in a.get("AXChildren") or []:
+            if depth >= 80 or indent + int(show) > self.max_depth:
+                self.truncated += 1
+                break
             if self.visits >= max(128, self.max_nodes * 4) or self.count >= self.max_nodes or self.chars >= self.max_chars:
                 self.truncated += 1
                 break

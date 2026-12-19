@@ -106,6 +106,9 @@ def hot_paths(root):
     for i in range(1000):
         store.save(f"task{i}", f"task{i} {{number1}}", ["$ echo {number1}"], {"number1": "number"})
         if i + 1 in (100, 1000):
+            start = time.perf_counter()
+            assert not store.match("unrelated request")
+            result[f"cold_miss_{i+1}_templates"] = dict(median_ms=round((time.perf_counter()-start)*1000, 3))
             result[f"miss_{i+1}_templates"] = samples(7, lambda: store.match("unrelated request"))
 
     def parse_prefixes():

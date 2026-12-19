@@ -180,6 +180,30 @@ def inspect_target(ctx, name, label):
     return None
 
 
+def unobstructed(window, x, y):
+    import Quartz as Q
+    windows = Q.CGWindowListCopyWindowInfo(Q.kCGWindowListOptionOnScreenOnly, Q.kCGNullWindowID)
+    for item in windows:
+        b = item["kCGWindowBounds"]
+        if (b["X"] <= x < b["X"] + b["Width"] and b["Y"] <= y < b["Y"] + b["Height"]
+                and item.get("kCGWindowAlpha", 1) > 0):
+            return item["kCGWindowNumber"] == window[2]
+    return False
+
+
+def _observed_point(ctx, window, label):
+    region = ",".join(map(str, window[3]))
+    observed = ocr_region(ctx, region)
+    matches = []
+    for line in observed.text.splitlines():
+        coords, _, text = line.partition(" ")
+        if text.strip().casefold() == label.casefold():
+            matches.append(tuple(map(int, coords.split(","))))
+    if not observed.ok or len(matches) != 1 or len(matches[0]) != 2:
+        raise UsageError("need one unique visible text match, use structured tools or ask the user")
+    return matches[0]
+
+
 def _fallback(a: Action, ctx: Context) -> Result:
     if len(a.args) != 1 or not a.args[0].strip() or not ctx.review:
         raise UsageError("requires one target description and an interactive reviewer")
@@ -189,13 +213,12 @@ def _fallback(a: Action, ctx: Context) -> Result:
     found = inspect_target(ctx, window[0], label)
     if found:
         return Result("Use structured target instead: " + found, ok=False)
-    region = ",".join(map(str, window[3]))
-    observed = ocr_region(ctx, region)
-    if front_window() != window:
+    point = _observed_point(ctx, window, label)
+    if front_window() != window or not unobstructed(window, *point):
         return Result("window changed", ok=False)
-    ctx.state["pointer"] = (window, label, time.monotonic() + 20)
+    ctx.state["pointer"] = (window, label, time.monotonic() + 20, point)
     return Result(f"{window[0]} · no exposed match for {label}. Review required for one click.\n"
-                  + observed.text, observe=True, replay="")
+                  + f"screen click {point[0]} {point[1]}", observe=True, replay="")
 
 
 def _click(a: Action, ctx: Context) -> Result:
@@ -203,10 +226,12 @@ def _click(a: Action, ctx: Context) -> Result:
     if not permit:
         return Result("No pointer access. Use objects, scripting, web or AX first. "
                       "Only for inaccessible controls: screen fallback TARGET", ok=False)
-    window, label, expiry = permit
+    window, label, expiry, point = permit
     if len(a.args) != 2:
         raise UsageError("single left click in global points only")
     x, y = map(float, a.args)
+    if (x, y) != point:
+        raise UsageError("coordinates differ from observed target")
     left, top, w, h = window[3]
     if not (left <= x < left + w and top <= y < top + h):
         raise UsageError("outside inspected window")
@@ -217,6 +242,9 @@ def _click(a: Action, ctx: Context) -> Result:
                        f"Move pointer and click once at {x:g}, {y:g}?", "pointer")
     if time.monotonic() > expiry or front_window() != window or inspect_target(ctx, window[0], label):
         raise UsageError("target changed or structured action available")
+    if (_observed_point(ctx, window, label) != point or time.monotonic() > expiry or ctx.cancelled()
+            or front_window() != window or not unobstructed(window, x, y)):
+        raise UsageError("target moved, obscured or expired")
     ctx.signal("target", kind="point", verb="click", x=x, y=y, w=0.0, h=0.0, label=label)
     click(x, y, "left", 1)
     return Result(f"clicked {x:g},{y:g} · verify effect", replay="")

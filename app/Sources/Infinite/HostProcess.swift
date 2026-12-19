@@ -27,6 +27,9 @@ final class HostProcess {
         var c: [String] = []
         if let p = env["INFINITE_BIN"] { c.append(p) }
         if let p = UserDefaults.standard.string(forKey: "backendPath"), !p.isEmpty { c.append(p) }
+        if let resources = Bundle.main.resourceURL {
+            c.append(resources.appendingPathComponent("runtime/infinite").path)
+        }
         if let p = Bundle.main.object(forInfoDictionaryKey: "InfiniteBackend") as? String, !p.isEmpty { c.append(p) }
         let home = NSHomeDirectory()
         c += ["\(home)/Developer/Infinite/.venv/bin/infinite", "\(home)/.local/bin/infinite",

@@ -2,14 +2,14 @@
 # Builds Infinite.app (menu bar app + native UI) around the Python agent backend.
 #   ./build.sh            release build into app/build/Infinite.app
 #   ./build.sh --install  also copy to ~/Applications
-#   INFINITE_BIN=/path/to/infinite ./build.sh   bake a different backend path
+#   INFINITE_BIN=/path/to/infinite ./build.sh   use an external backend instead
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT="$(cd .. && pwd)"
 VERSION="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$ROOT/src/infinite/__init__.py")"
 BUILD="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1)"
-BACKEND="${INFINITE_BIN:-$ROOT/.venv/bin/infinite}"
-APP="build/Infinite.app"
+BACKEND="${INFINITE_BIN:-}"
+APP="${INFINITE_BUILD_DIR:-build}/Infinite.app"
 
 swift build -c release
 BIN="$(swift build -c release --show-bin-path)/Infinite"
@@ -31,6 +31,11 @@ if [[ ! -f $ICON || scripts/make-icon.swift -nt $ICON ]]; then
   iconutil -c icns "$SET" -o "$ICON"
 fi
 cp "$ICON" "$APP/Contents/Resources/AppIcon.icns"
+
+if [[ -z "$BACKEND" ]]; then
+  "$ROOT/.venv/bin/python" scripts/package-runtime.py "$APP/Contents/Resources/runtime"
+  BACKEND="bundled"
+fi
 
 codesign --force --sign - --identifier dev.infinite.app "$APP" >/dev/null
 echo "built $APP ($VERSION, backend: ${BACKEND/#$HOME/~})"

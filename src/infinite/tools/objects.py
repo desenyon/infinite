@@ -129,15 +129,18 @@ def _list(a, ctx):
         if kind == "events":
             datetime.date.fromisoformat(query)
         rows = app_rows(kind, query)
-    lines = []
+    lines, items = [], []
     for row in rows[:50]:
         ref = graph(ctx).observe(Node(kind, query, row))
+        items.append(dict(ref=ref, kind=kind, name=row["name"], verbs=list(VERBS[kind]),
+                          **{k: row[k] for k in ("start", "completed") if k in row}))
         label = json.dumps(row["name"], ensure_ascii=False)
         detail = row.get("start", "completed" if row.get("completed") else "")
         lines.append(f"{ref} {label} {detail} [{', '.join(VERBS[kind])}]")
     if len(rows) > 50:
         lines.append("… first 50 only")
-    return Result("\n".join(lines) or "(no objects)", observe=True, verified=True)
+    return Result("\n".join(lines) or "(no objects)", observe=True, verified=True,
+                  data=dict(items=items, more=len(rows) > 50))
 
 
 def app_op(ctx, node, verb, value):

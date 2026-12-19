@@ -246,6 +246,7 @@ class Agent:
         """Run a task. With follow_up=True (after a previous run), the task continues the same
         conversation: same system prompt, same history, so the provider's prompt cache still covers
         everything before it, and the model keeps every observation it already paid for."""
+        self.registry.ctx.state.pop("pointer", None)
         cont = follow_up and self.session is not None
         if not cont:
             self.provider = self.base_provider

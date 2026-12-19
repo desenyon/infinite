@@ -50,7 +50,7 @@ def call(reg: Registry, commands: str) -> dict:
         if a.name in ("done", "ask"):
             continue
         r = reg.execute(a)
-        text.append(f"[{i}{'' if r.ok else ' ✗'}] {r.text}")
+        text.append(("verified " if r.verified else "") + f"[{i}{'' if r.ok else ' ✗'}] {r.text}")
         for img in r.images:
             content.append({"type": "image", "data": img.data_b64, "mimeType": img.media_type})
         if not r.ok:
@@ -61,6 +61,34 @@ def call(reg: Registry, commands: str) -> dict:
             break
     content.insert(0, {"type": "text", "text": "\n".join(text)})
     return {"content": content, "isError": is_error}
+
+
+def object_specs():
+    from .tools.objects import VERBS
+    return [
+        {"name": "objects", "description": "Observe live objects and discover supported operations.",
+         "inputSchema": {"type": "object", "required": ["kind"], "additionalProperties": False,
+                         "properties": {"kind": {"enum": list(VERBS)},
+                                        "query": {"type": "string", "description": "Directory, name or event date"}}}},
+        {"name": "object", "description": "Use a session handle. Interactive approvals are unavailable via MCP.",
+         "inputSchema": {"type": "object", "required": ["ref", "verb"], "additionalProperties": False,
+                         "properties": {"ref": {"type": "string", "pattern": "^@[0-9]+$"},
+                                        "verb": {"enum": ["lines", "copy", "read"]},
+                                        "value": {"type": "string", "description": "Copy destination"}}}},
+    ]
+
+
+def object_call(reg, name, params):
+    import shlex
+    keys = ["kind", "query"] if name == "objects" else ["ref", "verb", "value"]
+    if set(params) - set(keys) or any(not isinstance(v, str) or "\\n" in v for v in params.values()):
+        raise ValueError("Expected single-line object arguments")
+    if name == "object" and params.get("verb") not in ("read", "lines", "copy"):
+        raise ValueError("Operation requires an interactive client")
+    args = [params[k] for k in keys if k in params]
+    result = reg.execute(dsl.Action(name, args, shlex.join(args), raw=shlex.join([name, *args])))
+    return {"content": [{"type": "text", "text": result.text}], "isError": not result.ok,
+            "structuredContent": {**result.data, "verified": result.verified, "result": result.text}}
 
 
 def serve():
@@ -92,13 +120,19 @@ def serve():
                     "protocolVersion": params.get("protocolVersion", "2025-06-18"),
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "infinite", "version": __version__},
-                    "instructions": "Prefer `run` with batched commands; observations are compressed and diffed.",
+                    "instructions": "Use objects first. Use run only for unsupported operations.",
                 })
             elif method == "ping":
                 _reply(id_, {})
             elif method == "tools/list":
-                _reply(id_, {"tools": [tool_spec(reg)]})
+                _reply(id_, {"tools": [*object_specs(), tool_spec(reg)]})
             elif method == "tools/call":
+                if params.get("name") in ("objects", "object"):
+                    try:
+                        _reply(id_, object_call(reg, params["name"], params.get("arguments") or {}))
+                    except (TypeError, ValueError, KeyError) as e:
+                        _reply(id_, error={"code": -32602, "message": str(e)})
+                    continue
                 if params.get("name") != "run":
                     _reply(id_, error={"code": -32602, "message": f"unknown tool {params.get('name')}"})
                     continue

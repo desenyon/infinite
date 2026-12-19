@@ -11,6 +11,8 @@ import json
 import os
 import re
 import time
+import tempfile
+from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 
 PARAM_RE = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)\}")
@@ -124,6 +126,7 @@ def template_regex(template: str, kinds: dict[str, str]) -> re.Pattern:
 class MacroStore:
     def __init__(self, root: str):
         self.root = root
+        self._generation = None
         os.makedirs(root, exist_ok=True)
 
     def _path(self, name: str) -> str:
@@ -153,19 +156,19 @@ class MacroStore:
         if m:
             return m, {}
         best = None
-        for m in self.all():
-            if not m.kinds or m.failures > m.runs:
-                continue
-            hit = template_regex(m.task, m.kinds).fullmatch(task.strip())
+        for m, regex in self._templates:
+            hit = regex.fullmatch(task.strip())
             if hit:
                 fixed = len(PARAM_RE.sub("", m.task))
                 if best is None or fixed > best[0]:  # most specific template wins
                     best = (fixed, m, hit.groupdict())
-        return (best[1], best[2]) if best else None
+        return (deepcopy(best[1]), best[2]) if best else None
 
     def put(self, m: Macro):
-        with open(self._path(m.name), "w") as f:
+        with tempfile.NamedTemporaryFile("w", dir=self.root, delete=False) as f:
             json.dump(asdict(m), f, indent=1, ensure_ascii=False)
+        os.replace(f.name, self._path(m.name))
+        self._generation = None
 
     def get(self, name: str) -> Macro | None:
         try:
@@ -190,11 +193,19 @@ class MacroStore:
             return False
 
     def lookup(self, task: str) -> Macro | None:
-        key = normalize(task)
-        for m in self.all():
-            if not m.params and normalize(m.task) == key and m.failures <= m.runs:
-                return m
-        return None
+        generation = os.stat(self.root).st_mtime_ns
+        if generation != self._generation:
+            self._exact = {}
+            self._templates = []
+            for m in self.all():
+                if m.failures > m.runs:
+                    continue
+                if not m.params:
+                    self._exact.setdefault(normalize(m.task), m)
+                if m.kinds:
+                    self._templates.append((m, template_regex(m.task, m.kinds)))
+            self._generation = generation
+        return deepcopy(self._exact.get(normalize(task)))
 
     @staticmethod
     def auto_name(task: str) -> str:
