@@ -61,11 +61,13 @@ def graph(ctx):
     return ctx.state["objects"]
 
 
-def _file(path, s=None):
-    if s is None:
-        s = path.stat()
-    return dict(id=str(path), name=path.name, parent=str(path.parent),
-                version=[s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns])
+def _file_row(path, name, parent, info):
+    return dict(id=path, name=name, parent=parent,
+                version=[info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns])
+
+
+def _file(path):
+    return _file_row(str(path), path.name, str(path.parent), path.stat())
 
 
 def file_op(ctx, node, verb, value):
@@ -122,7 +124,8 @@ def _list(a, ctx):
         folder = Path(ctx.cwd) / Path(query or ".").expanduser()
         rows = []
         # pathlib materializes the whole directory on older Python releases.
-        with os.scandir(folder.resolve()) as files:
+        parent = str(folder.resolve())
+        with os.scandir(parent) as files:
             for entry in files:
                 if entry.name.startswith(".") or not entry.is_file(follow_symlinks=False):
                     continue
@@ -131,7 +134,7 @@ def _list(a, ctx):
                 except FileNotFoundError:
                     continue
                 if stat.S_ISREG(info.st_mode):
-                    rows.append(_file(Path(entry.path), info))
+                    rows.append(_file_row(entry.path, entry.name, parent, info))
                     if len(rows) == 51:
                         break
     else:

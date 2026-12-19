@@ -23,6 +23,17 @@ def measure():
                 elapsed = (time.perf_counter_ns() - start) / 1e6
                 assert listing.data == result.data and len(listing.data["items"]) == 50 and listing.data["more"]
                 samples.append(elapsed)
+            # Validate the handle observed in the timed path. A stale version
+            # must fail closed until the graph has observed the change.
+            row = result.data["items"][0]
+            lines = dsl.parse(f"object {row['ref']} lines", reg.commands()).actions[0]
+            assert reg.execute(lines).text.startswith("0 lines")
+            (Path(root) / row["name"]).write_text("first\nsecond\n")
+            assert not reg.execute(lines).ok
+            refresh = reg.execute(action)
+            assert row in refresh.data["items"]
+            observed = reg.execute(lines)
+            assert observed.verified and observed.text.startswith("2 lines")
             return dict(median_ms=statistics.median(samples), p95_ms=sorted(samples)[142],
                         chars=len(result.text), estimated_tokens=tokens.count(result.text),
                         system_tokens=tokens.count(prompts.system(reg.prompt_docs())))
