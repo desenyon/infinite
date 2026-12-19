@@ -234,6 +234,9 @@ class Walk:
         self.visits += 1
         a = a if a is not None else _attrs(el)
         role = a.get("AXRole", "")
+        if self.match and not role:
+            self.truncated += 1  # unreadable is not evidence that a control is absent
+            return
         if role in SKIP:
             return
         label = _label(a)
@@ -242,7 +245,7 @@ class Walk:
                     or (role == "AXStaticText" and label and label in parent_label))  # echo of parent
         if show:
             line = self._line(el, key, a, role, label, indent)
-            if self.match is None or self.match in ID_RE.sub("", line).lower():
+            if self.match is None or self.match in label.lower() or self.match in ID_RE.sub("", line).lower():
                 self.lines.append(line)
                 self.count += 1
                 self.chars += len(line) + 1
@@ -525,9 +528,19 @@ def _find(a: Action, ctx: Context) -> Result:
     pos, kw = _flags(a.args)
     if not pos:
         raise UsageError()
-    text, _ = snapshot(ctx, pos[1] if len(pos) > 1 else None, match=pos[0].lower(),
+    eligible = ctx.allow_pointer and ctx.review and len(a.args) == 1 and pos[0].strip() == pos[0]
+    window = None
+    if eligible:
+        from . import screen
+        try:
+            window = screen.front_window()
+        except Exception:
+            pass  # foreground metadata is optional for structured queries
+    text, scope = snapshot(ctx, pos[1] if len(pos) > 1 else None, match=pos[0].lower(),
                        max_nodes=kw.get("max_nodes", 40), all_windows=True)
     lines = [l.strip() for l in text.splitlines()[1:]]
+    if window and not lines and scope == window[0] + ":all" and screen.front_window() == window:
+        ctx.state["ax_miss"] = window, pos[0], time.monotonic() + 20
     return Result("\n".join(lines) or "(no match)", observe=True)
 
 

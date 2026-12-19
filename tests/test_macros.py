@@ -44,7 +44,7 @@ def test_variant_copies_with_zero_model_calls(tmp_path):
     state = tmp_path / ".inf"
 
     def agent(script):
-        reg = Registry(default_toolsets(), Context(cwd=str(tmp_path)))
+        reg = Registry(default_toolsets(), Context(allow_code=True, cwd=str(tmp_path)))
         prov = Fake(script)
         return Agent(prov, reg, macros=MacroStore(str(state / "macros")), state_dir=str(state)), prov
 

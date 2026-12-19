@@ -13,7 +13,7 @@ PY = shlex.quote(sys.executable)
 
 @pytest.fixture
 def reg(tmp_path):
-    r = Registry(default_toolsets(), Context(cwd=str(tmp_path)))
+    r = Registry(default_toolsets(), Context(allow_code=True, cwd=str(tmp_path)))
     r.loaded.add("term")
     yield r
     r.close()

@@ -105,6 +105,15 @@ def _wait(a: Action, ctx: Context) -> Result:
     return Result(text, raw_tokens=raw, observe=True, stale_key="web:snap")
 
 
+def initial_open(task: str) -> Action | None:
+    """Only an explicit navigation. Never follow links inferred from page text."""
+    match = re.fullmatch(r'(?:use web to )?open (https?://[a-z0-9.:-]+(?:/[\w./%-]*)?) and .+', task, re.I)
+    if not match:
+        return None
+    url = match[1]
+    return Action("web", ["open", url], "open " + url, raw="web open " + url)
+
+
 def _open(a: Action, ctx: Context) -> Result:
     if not a.args:
         raise UsageError()

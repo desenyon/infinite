@@ -334,6 +334,8 @@ final class AppModel {
     private func message(_ type: String) -> JSON {
         let pid = selectedProvider?.id ?? "demo"
         var msg: JSON = ["type": type, "provider": pid, "mode": mode, "cwd": workdir, "cache_ttl": "5m"]
+        msg["allow_code"] = UserDefaults.standard.bool(forKey: "allowCode")
+        msg["allow_pointer"] = UserDefaults.standard.bool(forKey: "allowPointer")
         if UserDefaults.standard.bool(forKey: "shareWindow") && contextPID > 0 && pid != "demo" && pid != "native" { msg["context_pid"] = Int(contextPID) }
         if pid == "demo", let pace = demoPace { msg["pace"] = pace }
         if Keychain.providers.contains(pid), let key = Keychain.get(pid) { msg["api_key"] = key }
@@ -493,6 +495,7 @@ final class AppModel {
             steps[i].tail = m.str("tail")
             steps[i].notes = (m["notes"] as? [String]) ?? []
             steps[i].model = m.str("model")
+            runModel = steps[i].model
             steps[i].finished = true
             totals = Usage(m.obj("totals"))
             cost = m.dbl("cost")

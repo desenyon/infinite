@@ -11,7 +11,7 @@ from test_host import Pipe
 
 
 def agent(tmp_path, provider, **kw):
-    reg = Registry(default_toolsets(), Context(cwd=str(tmp_path), **kw.pop("ctx", {})))
+    reg = Registry(default_toolsets(), Context(allow_code=True, cwd=str(tmp_path), **kw.pop("ctx", {})))
     return Agent(provider, reg, state_dir=str(tmp_path / ".inf"), **kw)
 
 
@@ -73,7 +73,7 @@ def test_policy_rules(tmp_path):
     p = Policy.from_dict({"commands": {"deny": [r"git push"], "allow": [r"rm -rf \./build"], "confirm": [r"brew install"]},
                           "apps": {"deny": ["Messages"]}, "limits": {"max_cost": 0.5}})
     asked = []
-    ctx = Context(cwd=str(tmp_path), policy=p, approve=lambda c: asked.append(c) or False)
+    ctx = Context(allow_code=True, cwd=str(tmp_path), policy=p, approve=lambda c: asked.append(c) or False)
     assert "denied by policy" in ctx.guard("git push origin main") and asked == []
     assert ctx.guard("rm -rf ./build") is None and asked == []  # allow beats the built-in risky rule
     assert "needs approval" in ctx.guard("brew install jq") and asked == ["brew install jq"]
@@ -131,7 +131,7 @@ def test_host_follow_up_cascade_and_reset(tmp_path, monkeypatch):
 
     h = Host(out=out, state_dir=str(tmp_path / "state"), make_provider=make)
     h.handle({"type": "start", "task": "t", "provider": "fake", "cwd": str(tmp_path), "toolsets": "",
-              "no_macros": True, "cascade": "big", "max_cost": "0.4"})
+              "no_macros": True, "allow_code": True, "cascade": "big", "max_cost": "0.4"})
     out.wait("finish")
     out.wait("idle", session=True, turn=1)
     assert out.wait("escalate")["to"] == "big"

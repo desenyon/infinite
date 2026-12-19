@@ -1,3 +1,4 @@
+import os
 import json
 import subprocess
 import sys
@@ -17,7 +18,8 @@ def test_mcp_roundtrip(tmp_path):
          "params":{"name":"object","arguments":{"ref":"@1", "verb":"lines"}}},
     ]
     p = subprocess.run([sys.executable, "-m", "infinite.cli", "mcp"], input="\n".join(map(json.dumps, reqs)) + "\n",
-                       capture_output=True, text=True, timeout=60, cwd=tmp_path)
+                       capture_output=True, text=True, timeout=60, cwd=tmp_path,
+                       env={**os.environ, "INFINITE_ALLOW_CODE": "1"})
     out = [json.loads(l) for l in p.stdout.splitlines()]
     assert [o["id"] for o in out] == [1, 2, 3, 4, 5]
     assert out[0]["result"]["serverInfo"]["name"] == "infinite"

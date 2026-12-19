@@ -45,6 +45,8 @@ final class Drafts {
 }
 
 struct SettingsView: View {
+    @AppStorage("allowCode") private var allowCode = false
+    @AppStorage("allowPointer") private var allowPointer = false
     @AppStorage("shareWindow") private var shareWindow = false
     let model: AppModel
     let drafts: Drafts
@@ -121,6 +123,16 @@ struct SettingsView: View {
                 Group_(title: "Agent", footer: "~/.infinite/policy.toml adds command rules, off-limits apps and per-run limits.") {
                     Row(title: "Share active window", detail: "Include app context with model requests") {
                         Toggle("", isOn: Binding(get: { shareWindow }, set: { shareWindow = $0 })).labelsHidden()
+                    }
+                    RowDivider()
+                    Row(title: "Reviewed pointer fallback", detail: "After a failed Accessibility search. Always asks before capture and click.") {
+                        Toggle("", isOn: $allowPointer).labelsHidden().disabled(model.isRunning)
+                            .onChange(of: allowPointer) { model.sessionActive = false }
+                    }
+                    RowDivider()
+                    Row(title: "Allow code execution", detail: "Shell and scripts can bypass desktop controls. Only for trusted tasks.") {
+                        Toggle("", isOn: $allowCode).labelsHidden().disabled(model.isRunning)
+                            .onChange(of: allowCode) { model.sessionActive = false }
                     }
                     RowDivider()
                     Row(title: "Mode", detail: "Auto still asks for risky commands") {

@@ -255,6 +255,7 @@ class Agent:
         conversation: same system prompt, same history, so the provider's prompt cache still covers
         everything before it, and the model keeps every observation it already paid for."""
         self.registry.ctx.state.pop("pointer", None)
+        self.registry.ctx.state.pop("ax_miss", None)
         cont = follow_up and self.session is not None
         if not cont:
             self.registry.ctx.state.pop("objects", None)
@@ -312,7 +313,10 @@ class Agent:
         status, answer = "max_steps", ""
         stalls = 0
         from .tools.fs import initial_read
-        seed = initial_read(task, self.registry.ctx) if route not in {"demo", "native"} else None
+        from .tools.web import initial_open
+        seed = None
+        if route not in {"demo", "native"}:
+            seed = initial_read(task, self.registry.ctx) or initial_open(task)
         try:
             for n in range(1, self.max_steps + 1):
                 if self.cancel.is_set():
@@ -327,7 +331,8 @@ class Agent:
                 if n == 1 and seed:
                     result, block = self._execute(seed, 0, ledger)
                     if not result.ok:
-                        status, answer = ("denied" if result.denied else "error"), result.text
+                        status = "denied" if result.denied else "uncertain" if result.uncertain else "error"
+                        answer = result.text
                         break
                     history.add_assistant(seed.raw)
                     history.add_results([block])
@@ -362,7 +367,7 @@ class Agent:
                 if self.cascade and stalls >= self.cascade.after and self._escalate(ledger, f"{stalls} stalled steps"):
                     escalated, stalls = True, 0
                 if not out.actions and not out.final:
-                    history.add_user("No commands parsed. Reply with commands only, e.g. `$ ls` or `done <result>`.")
+                    history.add_user("No commands parsed. Reply with commands only, e.g. `ls` or `done <result>`.")
                     continue
                 if out.final and out.final[0] == "ask" and self.cascade and self.cascade.on_ask and \
                         self._escalate(ledger, "asked instead of acting"):

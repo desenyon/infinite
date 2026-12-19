@@ -85,6 +85,9 @@ class Context:
     on_event: Callable[[str, dict], None] | None = None  # UI side-channel (e.g. on-screen targets)
     policy: "Policy | None" = None
     review: Callable[[str, str], bool] | None = None  # interactive only, never bypassed by Auto
+    allow_code: bool = False
+    allow_pointer: bool = False
+    allow_capture: bool = False
     confirm: bool = False
     policy_review: bool = False
     cancelled: Callable[[], bool] = lambda: False
@@ -128,8 +131,26 @@ class Context:
 class Registry:
     def __init__(self, toolsets: list[Toolset], ctx: Context | None = None):
         self.ctx = ctx or Context()
-        self.toolsets = {t.name: t for t in toolsets}
-        self.loaded = {t.name for t in toolsets if t.core}
+        self.toolsets = {}
+        self.blocked = set()
+        for ts in toolsets:
+            enabled = []
+            for tool in ts.tools:
+                code = ts.name in {"shell", "term"} or tool.name in {"osa", "jxa", "shortcuts run", "web eval"}
+                capture = tool.name in {"screen shot", "screen ocr"}
+                pointer = tool.name in {"screen fallback", "screen click"}
+                if ((code and not self.ctx.allow_code) or (capture and not self.ctx.allow_capture)
+                        or (pointer and not (self.ctx.allow_pointer and self.ctx.review))):
+                    self.blocked.add(tool.name)
+                else:
+                    enabled.append(tool)
+            if enabled:
+                if len(enabled) != len(ts.tools):
+                    summary = {"app": "app dictionaries, Shortcuts list and clipboard",
+                               "screen": "reviewed visual fallback after ax find"}.get(ts.name, ts.summary)
+                    ts = replace(ts, tools=enabled, summary=summary, doc="")
+                self.toolsets[ts.name] = ts
+        self.loaded = {t.name for t in self.toolsets.values() if t.core}
         self.by_name: dict[str, tuple[Toolset, Tool]] = {}
         for ts in toolsets:
             for tool in ts.tools:
@@ -179,8 +200,10 @@ class Registry:
         return Result("\n".join(out), observe=True, replay="")
 
     def execute(self, action: Action) -> Result:
-        if action.name != "screen" or action.args[:1] != ["click"]:
-            self.ctx.state.pop("pointer", None)
+        # One command can consume the previous observation. Even an invalid
+        # intervening command burns both kinds of evidence.
+        miss = self.ctx.state.pop("ax_miss", None)
+        permit = self.ctx.state.pop("pointer", None)
         if action.partial or self.ctx.cancelled():
             return Result("partial or cancelled action", ok=False)
         if action.name == "use":
@@ -190,14 +213,16 @@ class Registry:
             return Result(f"unknown command {action.name!r}", ok=False)
         ts, tool, sub = hit
         ctx = self.ctx
+        if tool.name in self.blocked:
+            return Result(f"{tool.name} is disabled for this session", ok=False, denied=True, replay="")
         verdict = ctx.policy.verdict(action.raw) if ctx.policy else None
         if verdict and verdict[0] == "deny":
             ctx.state.pop("pointer", None)
-            return Result("denied by policy", ok=False)
+            return Result("denied by policy", ok=False, denied=True, replay="")
         if ts.name in {"shell", "term", "app"} and re.search(
                 r"\b(pyautogui|cliclick|CGEventPost|CGEventCreateMouseEvent|MouseClick|pynput)\b"
                 r"|System Events.*?\b(click|keystroke|key\s*code)\b", action.raw, re.I | re.S):
-            return Result("desktop input must go through reviewed native tools", ok=False)
+            return Result("desktop input must go through reviewed native tools", ok=False, denied=True, replay="")
         prefix = ""
         if ts.name not in self.loaded:
             loaded = self.load([ts.name])
@@ -220,6 +245,10 @@ class Registry:
                 return Result("cancelled", ok=False)
             if tool.name not in {"object", "lines", "copy"}:  # resolved objects emit their own route
                 ctx.signal("route", route=ts.name, operation=tool.name, foreground=focused or tool.name == "screen click")
+            if tool.name == "screen fallback" and miss:
+                ctx.state["ax_miss"] = miss
+            if tool.name == "screen click" and permit:
+                ctx.state["pointer"] = permit
             res = tool.fn(sub, ctx)
         except Denied as e:
             res = Result(str(e), ok=False, denied=True, replay="")

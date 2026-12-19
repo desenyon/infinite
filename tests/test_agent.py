@@ -13,7 +13,7 @@ from infinite.tools import Context, Image, Registry, default_toolsets
 
 
 def make(tmp_path, script):
-    reg = Registry(default_toolsets(), Context(cwd=str(tmp_path)))
+    reg = Registry(default_toolsets(), Context(allow_code=True, cwd=str(tmp_path)))
     prov = Fake(script)
     agent = Agent(prov, reg, macros=MacroStore(str(tmp_path / ".inf/macros")), state_dir=str(tmp_path / ".inf"))
     return agent, prov, reg
@@ -133,7 +133,7 @@ def test_openai_compat_request_and_usage():
 def test_pipelined_execution_and_abort_on_failure(tmp_path):
     (tmp_path / "first").write_text("ok")
     reply = "read first\nread missing\n" + "".join(f"$ echo wasted{i}\n" for i in range(40)) + "done never"
-    reg = Registry(default_toolsets(), Context(cwd=str(tmp_path)))
+    reg = Registry(default_toolsets(), Context(allow_code=True, cwd=str(tmp_path)))
     prov = Fake([reply, "done ok"], chunk=6, delay=0.003)  # network-paced stream
     events = []
     agent = Agent(prov, reg, state_dir=str(tmp_path / ".inf"), on_event=lambda k, d: events.append((k, d)))
@@ -152,7 +152,7 @@ def test_pipelined_execution_and_abort_on_failure(tmp_path):
 
 def test_partial_heredoc_waits_for_terminator(tmp_path):
     reply = "write a.txt <<E\nline1\nline2\nE\n$ cat a.txt\ndone ok"
-    reg = Registry(default_toolsets(), Context(cwd=str(tmp_path)))
+    reg = Registry(default_toolsets(), Context(allow_code=True, cwd=str(tmp_path)))
     agent = Agent(Fake([reply], chunk=3), reg, state_dir=str(tmp_path / ".inf"))
     res = agent.run("t", use_macros=False)
     assert res.status == "done" and (tmp_path / "a.txt").read_text() == "line1\nline2\n"
@@ -160,7 +160,7 @@ def test_partial_heredoc_waits_for_terminator(tmp_path):
 
 
 def test_fake_prefix_cache_reads(tmp_path):
-    reg = Registry(default_toolsets(), Context(cwd=str(tmp_path)))
+    reg = Registry(default_toolsets(), Context(allow_code=True, cwd=str(tmp_path)))
     agent = Agent(Fake(["$ echo 1", "$ echo 2", "done"]), reg, state_dir=str(tmp_path / ".inf"))
     res = agent.run("t", use_macros=False)
     assert res.usage.cache_read > 0

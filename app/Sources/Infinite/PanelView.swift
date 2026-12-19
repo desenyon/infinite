@@ -720,6 +720,7 @@ private struct ApprovalCard: View {
 
     private var title: String {
         switch approval.reason {
+        case "capture": return "Allow local text recognition?"
         case "pointer": return "Last resort · allow one pointer click?"
         case "foreground": return "Allow control of the foreground app?"
         case "object": return "Review this change"

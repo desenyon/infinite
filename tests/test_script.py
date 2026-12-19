@@ -37,7 +37,7 @@ def run(reg, line):
 
 @mac
 def test_osa_and_jxa_return_values():
-    reg = Registry(default_toolsets(), Context())
+    reg = Registry(default_toolsets(), Context(allow_code=True))
     r = run(reg, "osa <<E\nreturn 6 * 7\nE")
     assert r.ok and r.text.endswith("42")  # first use also loads the toolset docs
     r = run(reg, "jxa <<E\n[1,2,3].map(x => x * 2).join(',')\nE")
@@ -48,7 +48,7 @@ def test_osa_and_jxa_return_values():
 
 @mac
 def test_osa_shell_escape_obeys_risky_policy():
-    reg = Registry(default_toolsets(), Context())
+    reg = Registry(default_toolsets(), Context(allow_code=True))
     reg.loaded.add("app")
     r = run(reg, 'osa <<E\ndo shell script "sudo rm -rf /"\nE')
     assert not r.ok and "denied" in r.text
@@ -67,7 +67,7 @@ def test_real_dictionary_is_small():
 
 @mac
 def test_clipboard_roundtrip():
-    reg = Registry(default_toolsets(), Context())
+    reg = Registry(default_toolsets(), Context(allow_code=True))
     reg.loaded.add("app")
     import subprocess
 

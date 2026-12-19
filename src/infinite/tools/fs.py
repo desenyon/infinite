@@ -82,15 +82,30 @@ def _read(a: Action, ctx: Context) -> Result:
 def _grep(a: Action, ctx: Context) -> Result:
     if not a.args:
         raise UsageError()
+    # Treat patterns and paths as data. In particular rg --pre can run a program.
+    args = []
+    rest = iter(a.args)
+    for arg in rest:
+        if arg in ("-i", "-F", "-w"):
+            args.append(arg)
+        elif arg in ("-g", "--glob"):
+            glob = next(rest, None)
+            if not glob:
+                raise UsageError("missing glob")
+            args.extend(["-g", glob])
+        elif arg.startswith("-"):
+            raise UsageError("only -i, -F, -w and -g are supported")
+        else:
+            args.append(arg)
     if shutil.which("rg"):
         cmd = ["rg", "-n", "--heading", "--color", "never", "-S", "-M", "240",
                "--max-columns-preview", "--max-count", "40",
-               *[x for d in sorted(IGNORE) for x in ("-g", f"!{d}")], *a.args]
+               *[x for d in sorted(IGNORE) for x in ("-g", f"!{d}")], *args]
     else:
-        cmd = ["grep", "-rnI", "--exclude-dir=.git", "--exclude-dir=node_modules", *a.args]
+        cmd = ["grep", "-rnI", "--exclude-dir=.git", "--exclude-dir=node_modules", *args]
         if len(a.args) == 1:
             cmd.append(".")
-    p = subprocess.run(cmd, cwd=ctx.cwd, capture_output=True, text=True, timeout=60)
+    p = subprocess.run(cmd, cwd=ctx.cwd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
     if p.returncode == 1:
         return Result("(no matches)", observe=True)
     if p.returncode > 1:

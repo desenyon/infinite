@@ -76,7 +76,7 @@ def test_ready_and_demo_run(tmp_path):
 
 def test_risky_command_waits_for_approval(tmp_path):
     h, out = host(tmp_path, ["$ sudo true\n$ echo after", "done ok"])
-    start(h, tmp_path)
+    start(h, tmp_path, allow_code=True)
     req = out.wait("approval")
     assert req["command"].startswith("sudo") and req["reason"] == "risky"
     h.handle({"type": "approve", "id": req["id"], "allow": False})
@@ -114,7 +114,7 @@ def test_ask_round_trip(tmp_path):
 
 def test_stop_cancels_mid_stream(tmp_path):
     h, out = host(tmp_path, ["$ sleep 0.2\n" * 40 + "done never"], chunk=4, delay=0.01)
-    start(h, tmp_path)
+    start(h, tmp_path, allow_code=True)
     out.wait("action")
     h.handle({"type": "stop"})
     fin = out.wait("finish", timeout=8)
@@ -125,7 +125,7 @@ def test_stop_cancels_mid_stream(tmp_path):
 
 def test_busy_and_bad_input(tmp_path):
     h, out = host(tmp_path, ["$ sleep 0.5", "done"])
-    start(h, tmp_path)
+    start(h, tmp_path, allow_code=True)
     start(h, tmp_path)
     assert "already running" in out.wait("error")["message"]
     h.handle({"type": "nope"})
@@ -281,3 +281,14 @@ def test_policy_change_between_prepare_and_start(tmp_path):
     start(h, tmp_path)
     h.worker.join(2)
     assert out.wait("finish")["status"] == "limit"
+
+
+def test_default_host_cannot_reuse_privileged_preparation(tmp_path):
+    h, out = host(tmp_path, ["$ echo unwanted", "done bypass"])
+    h.prepare(dict(cwd=str(tmp_path), provider="fake", allow_code=True, allow_pointer=True))
+    start(h, tmp_path)
+    out.wait("finish", status="denied")
+    out.wait("idle")
+    assert not h.session_reg.ctx.allow_pointer and not h.session_reg.ctx.allow_code
+    start(h, tmp_path, follow_up=True, allow_code=True)
+    assert "changed" in out.wait("error")["message"]

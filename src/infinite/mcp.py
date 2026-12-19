@@ -12,7 +12,7 @@ from . import __version__, dsl
 from .tools import Context, Registry, default_toolsets
 
 PROTOCOL = """Execute commands, one per line (batch freely; a failure stops the batch). Results return as [1], [2]…
-`$ CMD` runs bash in a persistent session. Others:
+Available commands:
 """
 
 
@@ -98,7 +98,7 @@ def serve():
     def approve(cmd):
         return yolo and not (policy and policy.verdict(cmd))
 
-    reg = Registry(default_toolsets(), Context(approve=approve, policy=policy))
+    reg = Registry(default_toolsets(), Context(approve=approve, policy=policy, allow_code=os.getenv("INFINITE_ALLOW_CODE") == "1"))
     for name in filter(None, os.environ.get("INFINITE_TOOLSETS", "").split(",")):
         reg.load([name.strip()])
     try:

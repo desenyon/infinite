@@ -8,7 +8,7 @@ from infinite.tools import Context, Registry, default_toolsets
 
 @pytest.fixture
 def reg(tmp_path):
-    r = Registry(default_toolsets(), Context(cwd=str(tmp_path)))
+    r = Registry(default_toolsets(), Context(allow_code=True, cwd=str(tmp_path)))
     yield r
     r.close()
 

@@ -59,7 +59,10 @@ def _registry(args, interactive: bool, hooks: _Hooks | None = None) -> Registry:
 
     policy = Policy.effective(_state_dir(args))
     reg = Registry(default_toolsets(), Context(result_budget=getattr(args, "result_budget", 1200), approve=approve,
-                                               policy=policy, review=review))
+                                               policy=policy, review=review if interactive and sys.stdin.isatty() else None,
+                                               allow_code=args.cmd == "exec" or getattr(args, "allow_code", False),
+                                               allow_capture=args.cmd in {"exec", "observe"},
+                                               allow_pointer=getattr(args, "allow_pointer", False)))
     for name in filter(None, (getattr(args, "toolsets", "") or "").split(",")):
         res = reg.load([name.strip()])
         if not res.ok:
@@ -361,6 +364,8 @@ def main(argv=None):
     def common(sp):
         sp.add_argument("-t", "--toolsets", default="", help="preload toolsets, e.g. ax,web")
         sp.add_argument("--result-budget", type=int, default=1200, help="max tokens per command result")
+        sp.add_argument("--allow-code", action="store_true", help="enable arbitrary code including scripts and shell")
+        sp.add_argument("--allow-pointer", action="store_true", help="allow interactive review after a failed AX search")
         sp.add_argument("--yolo", action="store_true", help="allow risky commands without asking")
 
     r = sub.add_parser("run", help="run a task with a model")

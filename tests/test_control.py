@@ -15,11 +15,13 @@ def run(reg, command):
 
 @pytest.fixture
 def desktop(tmp_path, monkeypatch):
-    reg = Registry(default_toolsets(), Context(cwd=str(tmp_path), approve=lambda _: True))
+    reg = Registry(default_toolsets(), Context(cwd=str(tmp_path), approve=lambda _: True, allow_pointer=True, review=lambda *_: False))
     reg.loaded.update({"ax", "screen"})
     click = Mock()
     monkeypatch.setattr(screen, "click", click)
     monkeypatch.setattr(screen, "unobstructed", lambda *_: True)
+    monkeypatch.setattr(screen, "_inaccessible", lambda *_: True)
+    monkeypatch.setattr(ax_macos, "snapshot", lambda *a, **kw: ("app Canvas", "Canvas:all"))
     yield reg, click
     reg.close()
 
@@ -40,13 +42,16 @@ def test_last_resort_bound_to_window_and_one_approval(desktop, monkeypatch):
     monkeypatch.setattr(screen, "front_window", lambda: win)
     monkeypatch.setattr(screen, "inspect_target", lambda ctx, name, label: None)
     monkeypatch.setattr(screen, "_raw_rows", lambda _: (["120,210 star"], 300, 400))
+    assert run(reg, "ax find star").ok
     assert run(reg, 'screen fallback "star"').ok
     assert run(reg, "screen click 120 210").ok
-    assert approvals == ["pointer"]
+    assert approvals == ["capture", "pointer"]
     click.assert_called_once_with(120, 210, "left", 1)
     assert not run(reg, "screen click 120 210").ok
+    assert run(reg, "ax find star").ok
     assert run(reg, 'screen fallback "star"').ok
     assert not run(reg, "screen click 20 10").ok
+    assert run(reg, "ax find star").ok
     assert run(reg, 'screen fallback "star"').ok
     win = ("Canvas", 123, 55, (100, 200, 300, 400))
     assert not run(reg, "screen click 120 210").ok
@@ -58,6 +63,7 @@ def test_exposed_control_never_unlocks_pointer(desktop, monkeypatch):
     monkeypatch.setattr(screen, "front_window", lambda: ("Canvas", 123, 42, (0, 0, 300, 400)))
     monkeypatch.setattr(screen, "inspect_target", lambda *a: "#2 button Save")
     reg.ctx.review = lambda *a: True
+    assert run(reg, "ax find Save").ok
     assert not run(reg, 'screen fallback "Save"').ok
     assert not run(reg, "screen click 120 210").ok
     click.assert_not_called()
@@ -92,12 +98,15 @@ def test_pointer_needs_unique_still_visible_text(desktop, monkeypatch):
     observation = "20,30 Save"
     monkeypatch.setattr(screen, "_raw_rows", lambda *_: (observation.splitlines(), 300, 400))
     monkeypatch.setattr(screen, "unobstructed", lambda *_: True, raising=False)
+    assert run(reg, "ax find Save").ok
     assert run(reg, "screen fallback Save").ok
     assert not run(reg, "screen click 270 310").ok
+    assert run(reg, "ax find Save").ok
     assert run(reg, "screen fallback Save").ok
     observation = "20,30 Delete"
     assert not run(reg, "screen click 20 30").ok
     observation = "20,30 Save\n90,70 Save"
+    assert run(reg, "ax find Save").ok
     assert not run(reg, "screen fallback Save").ok
     click.assert_not_called()
 
@@ -151,3 +160,65 @@ def test_no_multiline_input_script(desktop, monkeypatch):
     monkeypatch.setattr(script, "run_osa", script_runner)
     assert not run(reg, 'osa <<E\ntell application "System Events"\nclick button 1\nend tell\nE').ok
     script_runner.assert_not_called()
+
+
+@pytest.mark.parametrize("cmd", ["$ echo test", "term open t true", "osa hello", "jxa hello",
+                                 "web eval 1", "shortcuts run test", "screen fallback Save",
+                                 "screen click 1 1", "screen shot", "screen ocr"])
+def test_default_capabilities_deny_even_with_auto(cmd):
+    reg = Registry(default_toolsets(), Context(approve=lambda *_: True, review=lambda *_: True))
+    assert run(reg, cmd).denied
+    assert "screen" not in reg.prompt_docs() and "persistent bash" not in reg.prompt_docs()
+    assert mcp.call(reg, cmd)["isError"]
+
+
+def test_search_never_executes_preprocessor(tmp_path):
+    reg = Registry(default_toolsets(), Context(cwd=str(tmp_path)))
+    assert not run(reg, "grep --pre=cat x").ok
+
+
+def test_fallback_needs_fresh_exact_and_complete_search(desktop, monkeypatch):
+    reg, click = desktop
+    reg.ctx.review = lambda *_: True
+    monkeypatch.setattr(screen, "front_window", lambda: ("Canvas", 123, 42, (0, 0, 300, 400)))
+    inspect = Mock(return_value=None)
+    monkeypatch.setattr(screen, "inspect_target", inspect)
+    assert not run(reg, "screen fallback Save").ok
+    run(reg, "ax find Other")
+    assert not run(reg, "screen fallback Save").ok
+    run(reg, "ax find Save")
+    run(reg, "ls")
+    assert not run(reg, "screen fallback Save").ok
+    for result in ("#1 button Save", "… 3+ more nodes", "(no windows)"):
+        monkeypatch.setattr(ax_macos, "snapshot", lambda *a, **kw: ("app Canvas\n" + result, "Canvas:all"))
+        run(reg, "ax find Save")
+        assert not run(reg, "screen fallback Save").ok
+    inspect.assert_not_called()
+    click.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["capture", "pointer", "expired", "actionable", "changed", "cancelled"])
+def test_pointer_evidence_failures(desktop, monkeypatch, case):
+    reg, click = desktop
+    win = ("Canvas", 123, 42, (0, 0, 100, 100))
+    monkeypatch.setattr(screen, "front_window", lambda: win)
+    monkeypatch.setattr(screen, "inspect_target", lambda *_: None)
+    rows = Mock(return_value=(["20,30 Go"], 100, 100))
+    monkeypatch.setattr(screen, "_raw_rows", rows)
+    reg.ctx.review = lambda _, reason: reason != case
+    assert run(reg, "ax find Go").ok
+    if case == "changed":
+        win = ("Canvas", 123, 43, win[-1])
+    if case == "actionable":
+        monkeypatch.setattr(screen, "_inaccessible", lambda *_: False)
+    if case == "expired":
+        reg.ctx.state["ax_miss"] = (win, "Go", 0)
+    result = run(reg, "screen fallback Go")
+    if case in ("expired", "capture", "changed"):
+        rows.assert_not_called()
+    if case == "cancelled":
+        reg.ctx.cancelled = lambda: True
+    assert result.ok == (case in ("cancelled", "pointer"))
+    assert not run(reg, "screen click 20 30").ok
+    assert "pointer" not in reg.ctx.state
+    click.assert_not_called()

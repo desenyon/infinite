@@ -277,6 +277,8 @@ class Host:
 
         ctx = Context(cwd=cwd, result_budget=int(msg.get("result_budget", 1200)), approve=approve,
                       on_event=lambda event, data: self.send(event, **data), policy=policy,
+                      allow_code=msg.get("allow_code") is True or msg.get("provider") == "demo",
+                      allow_pointer=msg.get("allow_pointer") is True and msg.get("provider") != "demo",
                       review=self._approve, confirm=msg.get("mode") == "confirm")
         reg = Registry(default_toolsets(), ctx)
         for ts in self._toolsets(msg):
@@ -299,7 +301,7 @@ class Host:
         if self.busy or self.connecting:
             return
         cwd = os.path.abspath(os.path.expanduser(msg.get("cwd") or "~"))
-        key = (cwd, tuple(self._toolsets(msg)), int(msg.get("context_pid") or 0), bool(msg.get("yolo")))
+        key = (cwd, tuple(self._toolsets(msg)), int(msg.get("context_pid") or 0), self._identity(msg))
         t0 = time.monotonic()
         with self.prep_lock:
             old = self.prepared
@@ -330,7 +332,7 @@ class Host:
                   usage=warm, app=g["app"] if g else None)
 
     def _take_prepared(self, msg: dict, cwd: str) -> tuple[Registry, dict | None] | None:
-        key = (cwd, tuple(self._toolsets(msg)), int(msg.get("context_pid") or 0), bool(msg.get("yolo")))
+        key = (cwd, tuple(self._toolsets(msg)), int(msg.get("context_pid") or 0), self._identity(msg))
         with self.prep_lock:
             p, self.prepared = self.prepared, None
         if (p and p["key"] == key and time.monotonic() - p["t"] < 2
@@ -347,7 +349,7 @@ class Host:
         import hashlib
         account = msg.get("provider", "anthropic")
         fields = ("provider", "model", "base_url", "api_key", "cache_ttl", "cascade", "escalate_after",
-                  "toolsets", "cwd", "yolo", "budget", "result_budget")
+                  "toolsets", "cwd", "yolo", "allow_code", "allow_pointer", "budget", "result_budget")
         values = [msg.get(key) for key in fields]
         if account in auth.ACCOUNTS:
             record = auth.get(account) or {}
