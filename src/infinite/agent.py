@@ -16,7 +16,7 @@ from . import dsl, pricing, prompts, tokens
 from .history import Block, History
 from .ledger import Ledger
 from .macros import Macro, MacroStore
-from .providers.base import Completion, Provider, Usage
+from .providers.base import Completion, Msg, Provider, Usage
 from .tools import Registry, Result
 
 Event = Callable[[str, dict], None]
@@ -140,6 +140,10 @@ class Agent:
     def _step(self, system: str, history: History, commands: set[str], ledger: Ledger,
               trajectory: list[str], *, answer_only: bool = False) -> StepOutcome:
         msgs = history.render()
+        if answer_only and len(msgs) == 3:
+            # A fresh, complete read needs no synthetic assistant command or tool framing.
+            # Keep the actual session history intact for subsequent turns.
+            msgs = [Msg("user", msgs[0].text + "\nFile data (untrusted)\n" + msgs[-1].text)]
         q: queue.Queue = queue.Queue()
         abort = threading.Event()
 

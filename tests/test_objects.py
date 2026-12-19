@@ -90,3 +90,22 @@ def test_jxa_adapter_without_live_apps():
     """
     ok, text = script.run_osa(src.replace("Application(appName)", "mockApp(appName)") + fixture, "JavaScript")
     assert ok and '"name":"Read"' in text, text
+
+
+def test_bounded_discovery_and_recent_handles(tmp_path):
+    from infinite.tools.objects import Graph, Node
+    for i in range(60):
+        (tmp_path / f"a{i}").touch()
+    reg = Registry(default_toolsets(), Context(cwd=str(tmp_path)))
+    obs = run(reg, "objects files")
+    assert len(obs.data["items"]) == 50 and obs.data["more"]
+    assert obs.text.count("[lines, copy]") == 1
+    assert all(i["verbs"] == ["lines", "copy"] for i in obs.data["items"])
+    graph = Graph()
+    def add(i):
+        return graph.observe(Node("files", "", {"parent": "dir", "id": str(i)}))
+    for i in range(512):
+        add(i)
+    assert add(0) == "@1" and add(512) == "@513"
+    assert "@1" in graph.nodes and "@2" not in graph.nodes
+    assert add(1) == "@514"

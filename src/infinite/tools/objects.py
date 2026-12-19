@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +46,8 @@ class Graph:
         if not ref:
             self.sequence += 1
             ref = self.ids[node.key] = f"@{self.sequence}"
+        elif ref in self.nodes:
+            del self.nodes[ref]  # keep the most recently observed handles
         self.nodes[ref] = node
         if len(self.nodes) > 512:
             oldest = next(iter(self.nodes))
@@ -58,8 +61,9 @@ def graph(ctx):
     return ctx.state["objects"]
 
 
-def _file(path):
-    s = path.stat()
+def _file(path, s=None):
+    if s is None:
+        s = path.stat()
     return dict(id=str(path), name=path.name, parent=str(path.parent),
                 version=[s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns])
 
@@ -117,24 +121,35 @@ def _list(a, ctx):
     if kind == "files":
         folder = Path(ctx.cwd) / Path(query or ".").expanduser()
         rows = []
-        for path in folder.resolve().iterdir():
-            if not path.name.startswith(".") and not path.is_symlink() and path.is_file():
-                rows.append(_file(path))
-                if len(rows) >= 51:
-                    break
+        # pathlib materializes the whole directory on older Python releases.
+        with os.scandir(folder.resolve()) as files:
+            for entry in files:
+                if entry.name.startswith(".") or not entry.is_file(follow_symlinks=False):
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISREG(info.st_mode):
+                    rows.append(_file(Path(entry.path), info))
+                    if len(rows) == 51:
+                        break
     else:
         ctx.app_guard(APPS[kind])
         if kind == "events":
             datetime.date.fromisoformat(query)
         rows = app_rows(kind, query)
     lines, items = [], []
+    index = graph(ctx)
+    if rows:
+        lines.append(f"{kind} [{', '.join(VERBS[kind])}]")
     for row in rows[:50]:
-        ref = graph(ctx).observe(Node(kind, query, row))
+        ref = index.observe(Node(kind, query, row))
         items.append(dict(ref=ref, kind=kind, name=row["name"], verbs=list(VERBS[kind]),
                           **{k: row[k] for k in ("start", "completed") if k in row}))
         label = json.dumps(row["name"], ensure_ascii=False)
         detail = row.get("start", "completed" if row.get("completed") else "")
-        lines.append(f"{ref} {label} {detail} [{', '.join(VERBS[kind])}]")
+        lines.append(f"{ref} {label} {detail}".rstrip())
     if len(rows) > 50:
         lines.append("… first 50 only")
     return Result("\n".join(lines) or "(no objects)", observe=True, verified=True,
