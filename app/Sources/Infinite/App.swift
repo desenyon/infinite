@@ -243,6 +243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         m.addItem(withTitle: "Open Infinite", action: #selector(openPanel), keyEquivalent: " ").keyEquivalentModifierMask = [.option]
         m.addItem(withTitle: "New Infinite", action: #selector(newSession), keyEquivalent: "n")
         m.addItem(withTitle: voice.enabled ? "Turn Off Hey Infinite" : "Enable Hey Infinite…", action: #selector(toggleWake), keyEquivalent: "")
+        m.addItem(withTitle: "Center Infinite", action: #selector(recenter), keyEquivalent: "")
         m.addItem(withTitle: "Show Infinites", action: #selector(showNotch), keyEquivalent: "i")
         if model.isRunning { m.addItem(withTitle: "Stop Task", action: #selector(stopTask), keyEquivalent: "") }
         m.addItem(.separator())
@@ -263,6 +264,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleWake() {
         if voice.enabled { voice.setEnabled(false) } else { settings.show() }
     }
+    @objc private func recenter() { notch.recenter() }
     @objc private func showNotch() { notch.expand() }
     @objc private func stopTask() { model.stop() }
     @objc private func openSettings() { settings.show() }
