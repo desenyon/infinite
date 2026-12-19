@@ -1,0 +1,154 @@
+"""Connected accounts: PKCE, loopback callback, token records, ChatGPT Responses streaming."""
+import base64
+import json
+import threading
+import time
+import urllib.parse
+import urllib.request
+
+import httpx
+import pytest
+
+from infinite import auth
+from infinite.providers.base import Completion, Msg
+
+
+@pytest.fixture(autouse=True)
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("INFINITE_HOME", str(tmp_path))
+    return tmp_path
+
+
+def jwt(claims):
+    enc = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).rstrip(b"=").decode()
+    return f"{enc({'alg': 'none'})}.{enc(claims)}.sig"
+
+
+ID = jwt({"email": "me@example.com",
+          "https://api.openai.com/auth": {"chatgpt_account_id": "acct_1", "chatgpt_plan_type": "pro"}})
+
+
+def test_store_is_private_and_status_hides_tokens(home):
+    auth.save("openrouter", {"key": "sk-or-secret", "who": "u1"})
+    p = home / "auth.json"
+    assert (p.stat().st_mode & 0o777) == 0o600
+    st = {a["id"]: a for a in auth.status()}
+    assert st["openrouter"]["connected"] and "sk-or" not in json.dumps(st)
+    auth.logout("openrouter")
+    assert not auth.get("openrouter")
+
+
+def test_pkce_pair():
+    v, c = auth.pkce()
+    import hashlib
+
+    assert base64.urlsafe_b64encode(hashlib.sha256(v.encode()).digest()).rstrip(b"=").decode() == c
+    assert 43 <= len(v) <= 128
+
+
+def test_chatgpt_url_matches_codex_shape():
+    q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(auth.chatgpt_url("ch", "st" * 20)).query))
+    assert q["redirect_uri"] == "http://127.0.0.1:1455/auth/callback"
+    assert q["code_challenge_method"] == "S256" and "offline_access" in q["scope"]
+
+
+def test_loopback_callback_and_state_check():
+    port = 18765
+    out = {}
+    t = threading.Thread(target=lambda: out.update(auth._safe(lambda: auth.wait_for_code(port, "/cb", "good", 5))))
+    t.start()
+    time.sleep(0.2)
+    body = urllib.request.urlopen(f"http://127.0.0.1:{port}/cb?code=abc&state=good").read().decode()
+    t.join()
+    assert out["code"] == "abc" and "Connected" in body
+    t = threading.Thread(target=lambda: out.update(auth._safe(lambda: auth.wait_for_code(port, "/cb", "good", 5))))
+    t.start()
+    time.sleep(0.2)
+    urllib.request.urlopen(f"http://127.0.0.1:{port}/cb?code=abc&state=evil").read()
+    t.join()
+    assert "state mismatch" in str(out["__error"])
+
+
+def test_login_chatgpt_end_to_end(monkeypatch):
+    posted = {}
+
+    def fake_post(url, data=None, json=None, timeout=None):
+        posted.update(url=url, data=data, json=json)
+        return httpx.Response(200, json={"access_token": "at", "refresh_token": "rt", "id_token": ID, "expires_in": 3600})
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    monkeypatch.setitem(auth.CHATGPT, "port", 18766)
+
+    def browser(url):  # the "user" approves: the issuer redirects back with the state it was given
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(url).query))
+        threading.Timer(0.1, lambda: urllib.request.urlopen(
+            f"http://127.0.0.1:18766/auth/callback?code=c0de&state={q['state']}").read()).start()
+
+    info = auth.login("chatgpt", opener=browser, timeout=5)
+    assert info == {"who": "me@example.com", "plan": "pro"}
+    assert posted["data"]["code"] == "c0de" and posted["data"]["code_verifier"]
+    rec = auth.get("chatgpt")
+    assert rec["account"] == "acct_1" and rec["refresh"] == "rt"
+
+
+def test_chatgpt_token_refreshes_when_expired(monkeypatch):
+    auth.save("chatgpt", {"access": "old", "refresh": "rt", "id_token": ID, "account": "acct_1", "who": "me", "expires": 0})
+    monkeypatch.setattr(httpx, "post", lambda url, json=None, data=None, timeout=None: httpx.Response(
+        200, json={"access_token": "new", "expires_in": 3600}))
+    rec = auth.chatgpt_token()
+    assert rec["access"] == "new" and rec["refresh"] == "rt" and rec["account"] == "acct_1"
+
+
+def test_anthropic_subscription_is_refused():
+    with pytest.raises(ValueError, match="API key"):
+        auth.login("anthropic")
+
+
+def sse(events):
+    return "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
+
+
+def test_chatgpt_provider_streams_responses_api():
+    from infinite.providers.chatgpt import ChatGPT
+
+    seen = {}
+    calls = []
+
+    def handler(req: httpx.Request):
+        calls.append(req.headers["authorization"])
+        if len(calls) == 1:
+            return httpx.Response(401, json={"detail": "expired"})
+        seen["body"] = json.loads(req.content)
+        seen["headers"] = req.headers
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse([
+            {"type": "response.output_text.delta", "delta": "$ ls\n"},
+            {"type": "response.output_text.delta", "delta": "done ok"},
+            {"type": "response.completed", "response": {"usage": {
+                "input_tokens": 1200, "input_tokens_details": {"cached_tokens": 1000}, "output_tokens": 7}}},
+        ]))
+
+    tokens = iter(["t1", "t2"])
+    p = ChatGPT("gpt-6.1-sol", token=lambda force=False: {"access": next(tokens), "account": "acct_1"},
+                client=httpx.Client(transport=httpx.MockTransport(handler)))
+    out = list(p.stream("SYS", [Msg("user", "task"), Msg("assistant", "$ pwd"), Msg("user", "[1] /")]))
+    assert out[:2] == ["$ ls\n", "done ok"]
+    c = out[-1]
+    assert isinstance(c, Completion) and c.text == "$ ls\ndone ok" and c.stop == "end_turn"
+    assert (c.usage.input, c.usage.cache_read, c.usage.output) == (200, 1000, 7)
+    assert calls == ["Bearer t1", "Bearer t2"]  # 401 → refreshed once
+    b = seen["body"]
+    assert b["instructions"] == "SYS" and b["store"] is False and b["prompt_cache_key"] == p.session
+    assert [i["role"] for i in b["input"]] == ["user", "assistant", "user"]
+    assert b["input"][1]["content"][0]["type"] == "output_text"
+    assert seen["headers"]["chatgpt-account-id"] == "acct_1"
+
+
+def test_providers_list_marks_accounts(tmp_path):
+    from infinite.host import Host
+
+    from test_host import Pipe
+
+    auth.save("chatgpt", {"access": "a", "refresh": "r", "account": "x", "who": "me", "expires": 9e9})
+    provs = {p["id"]: p for p in Host(out=Pipe(), state_dir=str(tmp_path)).providers()}
+    assert provs["chatgpt"]["ready"] and provs["chatgpt"]["subscription"] and provs["chatgpt"]["account"] == "chatgpt"
+    assert provs["anthropic"]["account"] is None

@@ -43,7 +43,7 @@ def _default(o):
 
 
 LABELS = {"anthropic": "Anthropic", "openai": "OpenAI", "ollama": "Ollama", "lmstudio": "LM Studio",
-          "vllm": "vLLM", "openrouter": "OpenRouter"}
+          "vllm": "vLLM", "openrouter": "OpenRouter", "chatgpt": "ChatGPT", "github": "GitHub Models"}
 
 
 class Host:
@@ -90,15 +90,46 @@ class Host:
         keys = keys or {}
         out = [{"id": "demo", "label": "Demo", "model": "scripted-demo", "ready": True, "local": True,
                 "note": "scripted model, real tools, no key"}]
+        from . import auth
+
+        linked = auth.load()
         for name, (kind, url, key_env, model_env, fallback) in PRESETS.items():
             local = url.startswith("http://localhost")
-            has_key = bool(keys.get(name) or (key_env and os.environ.get(key_env)))
-            ready = has_key if key_env and not local else not local  # local: probed below
+            account = name if name in auth.ACCOUNTS else None
+            connected = bool(linked.get(name)) or (name == "github" and bool(os.environ.get("GITHUB_TOKEN")))
+            has_key = bool(keys.get(name) or (key_env and os.environ.get(key_env))) or connected
+            if account and not key_env:
+                ready = connected
+            else:
+                ready = has_key if key_env and not local else not local  # local: probed below
+            note = "" if ready else ("checking…" if local else "connect your account" if account and not key_env
+                                     else f"needs {key_env}")
             out.append({"id": name, "label": LABELS.get(name, name.capitalize()),
                         "model": os.environ.get(model_env) or fallback, "ready": ready, "local": local,
-                        "key_env": key_env,
-                        "note": "" if ready else ("checking…" if local else f"needs {key_env}")})
+                        "key_env": key_env, "account": account, "connected": connected,
+                        "subscription": (auth.ACCOUNTS.get(name) or {}).get("kind") == "subscription",
+                        "note": note})
         return out
+
+    def accounts(self):
+        from . import auth
+
+        self.send("accounts", accounts=auth.status(), refused=auth.REFUSED)
+
+    def login(self, name: str):
+        from . import auth
+
+        def run():
+            try:
+                info = auth.login(name, opener=lambda url: self.send("login_url", account=name, url=url))
+                self.send("login_done", account=name, ok=True, **info)
+            except BaseException as e:
+                self.send("login_done", account=name, ok=False, error=str(e))
+            self.provider_cache.clear()
+            self.accounts()
+            self._probe_local()
+
+        threading.Thread(target=run, daemon=True, name=f"login-{name}").start()
 
     def _probe_local(self):
         """Mark local servers that are actually listening (fast, off the main thread)."""
@@ -440,6 +471,16 @@ class Host:
             os.environ.update(allowed)
             self.provider_cache.clear()
             threading.Thread(target=self._probe_local, daemon=True).start()
+        elif t == "accounts":
+            threading.Thread(target=self.accounts, daemon=True).start()
+        elif t == "login":
+            self.login(str(msg.get("account", "")))
+        elif t == "logout":
+            from . import auth
+
+            auth.logout(str(msg.get("account", "")))
+            self.provider_cache.clear()
+            threading.Thread(target=lambda: (self.accounts(), self._probe_local()), daemon=True).start()
         elif t == "reset":
             if not self.busy:
                 self.end_session()

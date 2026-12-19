@@ -267,6 +267,51 @@ def cmd_macro(args):
     return 2
 
 
+def cmd_login(args):
+    from . import auth
+
+    if args.account in auth.REFUSED:
+        print(c("33", auth.REFUSED[args.account]))
+        return 1
+
+    def opener(url):
+        import webbrowser
+
+        print(c("2", f"opening your browser to sign in…\n{url}"))
+        webbrowser.open(url)
+
+    try:
+        info = auth.login(args.account, opener=opener)
+    except Exception as e:
+        print(c("31", f"✗ {e}"))
+        return 1
+    who = info.get("who") or ""
+    plan = f" ({info['plan']})" if info.get("plan") else ""
+    print(c("32", f"✓ connected {auth.ACCOUNTS[args.account]['label']}") + (f" as {who}{plan}" if who else ""))
+    print(c("2", f"use it: infinite run -p {args.account} \"…\""))
+    return 0
+
+
+def cmd_logout(args):
+    from . import auth
+
+    auth.logout(args.account)
+    print(f"disconnected {args.account}")
+    return 0
+
+
+def cmd_accounts(args):
+    from . import auth
+
+    for a in auth.status():
+        mark = c("32", "●") if a["connected"] else c("2", "○")
+        who = f"  {a['who']}" if a["who"] else ""
+        print(f"{mark} {a['id']:<11} {a['detail']}{who}")
+    for name, why in auth.REFUSED.items():
+        print(c("2", f"– {name:<11} {why}"))
+    return 0
+
+
 def cmd_runs(args):
     from .ledger import load
 
@@ -345,6 +390,14 @@ def main(argv=None):
     m.add_argument("--run", help="run id prefix for save (default latest)")
     common(m)
     m.set_defaults(fn=cmd_macro)
+
+    lg = sub.add_parser("login", help="connect a subscription or account (chatgpt, openrouter, github)")
+    lg.add_argument("account", choices=["chatgpt", "openrouter", "github", "anthropic"])
+    lg.set_defaults(fn=cmd_login)
+    lo = sub.add_parser("logout", help="disconnect an account")
+    lo.add_argument("account", choices=["chatgpt", "openrouter", "github"])
+    lo.set_defaults(fn=cmd_logout)
+    sub.add_parser("accounts", help="connected accounts").set_defaults(fn=cmd_accounts)
 
     rs = sub.add_parser("runs", help="token reports of past runs")
     rs.add_argument("id", nargs="?")
