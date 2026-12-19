@@ -1,0 +1,27 @@
+# Infinite · voice first
+
+December 18, 2026 • [Decisions](ARCHITECTURE.md) • [Changelog](CHANGELOG.md)
+
+## Design brief
+
+Product — Voice control for several independent tasks while the current app keeps the keyboard.  
+Character — Precise, understated, responsive.  
+World — The black edge of the Mac display, cool light and native type.  
+Moments — A quiet edge at rest, a ribbon gathering when called, a readable request, then space to work.  
+Signature — A single infinity curve with counterweaving strands. Their motion and width respond to the speaker.
+
+[Before](../docs/audit/notch.png) • Each session repeats a card, ring, status dot and selection color. The focus window opens on first launch and during dictation. A generic waveform competes with a pulsing menu icon. Give each state one primary signal. Keep task text legible, move optional history out of the typing path, and leave actions visible without hover. Design review informed by [Unslop](https://github.com/heydamir/unslop) by Damir Sokolovsky (CC BY 4.0), adapted to native macOS.
+
+[Skydive on Mac](https://help.openai.com/en/articles/20001745-using-skydive-on-mac-and-windows) anchors controls near the top and separates mic, minimize and stop. [OpenAI's walkthrough](https://learn.chatgpt.com/docs/features/skydive) shows mid-task steering. Borrow that proximity and clarity. Keep screen access and speech separate. Follow [Apple’s motion guidance](https://developer.apple.com/design/human-interface-guidelines/motion) with interruptible transitions, meaningful movement and a still alternative.
+
+## Delivery order
+
+1. Remove unsolicited focus. Keep explicit typing, history, approval, shortcut and settings routes. A single local microphone controller serves all sessions.
+2. Gate English speech locally. Opt in, display the live microphone, discard ambient text, surface a wake immediately, then finalize one command. Make stop, cancel and navigation local. Preserve keyboard drafts and keep approvals explicit.
+3. Build the reactive ribbon, compact state, transcript and session list on the existing nonactivating panel. Check the shape, crossing, baseline, contrast, busy state and Reduced Motion with synthetic fixtures.
+4. Exercise real local speech with generated audio, negative examples, revisions, cancellation, disabled access, simultaneous hosts, release packaging and task regression checks. Record measured results and gaps.
+5. Validate room acoustics, energy, recognition with different speakers, Bluetooth route changes and multi-display motion on hardware. Collect time to first visible wake, last phoneme to submit, missed wakes and false activations per hour. Require independent listening trials before recommending always-on use by default.
+
+## Release constraints
+
+Idle listening and navigation must make zero model calls. No sound or ambient hypothesis goes to a provider. A real request can spend the selected account’s quota. No voice approval, automatic pointer or unrestricted code. Do not auto-grant macOS permissions. A failed recognition must never turn a partial phrase into a task. Keep typed operation usable without a microphone. Disable hands-free in Settings to revert to manual activation.

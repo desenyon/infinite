@@ -1,0 +1,13 @@
+# Engineering decisions
+
+| Boundary | Decision and evidence | Revisit when |
+|---|---|---|
+| App shell | Keep AppKit for activation, placement and global shortcuts. Compose views in SwiftUI, using one nonactivating notch to protect keyboard focus. | Additional platforms need distinct shells. |
+| Motion | Draw a continuous parametric ribbon in Core Graphics via Canvas. Animate only visible activity. Respect Reduce Motion. | Profile actual frame misses before replacing with Metal. |
+| Speech | Use [SpeechAnalyzer](https://developer.apple.com/videos/play/wwdc2025/277/) with installed English assets for progressive, long-form on-device transcription on macOS 26+. Older systems keep manual dictation with [local recognition required](https://developer.apple.com/documentation/speech/sfspeechrecognitionrequest/requiresondevicerecognition). | Benchmark a dedicated keyword detector against wake accuracy, energy and asset size. Full ASR while armed has a real energy cost. |
+| Wake and control | Parse the phrase and exact controls in Swift. Keep uncommitted results out of the task model. No network classifier, speaker authentication or voice approvals. | Add locales with real speaker fixtures and explicit language selection. |
+| Execution | Keep a warm Python process per Infinite, with local JSON messages. [Previous runs](../docs/audit/notch.md) took 3.82 s median for model tasks. [Python threads](https://docs.python.org/3/library/threading.html) suit I/O workloads. A language port has no measured payoff for model latency. | Profile startup, per-agent RSS and p95 before changing isolation. Port a hot operation only if a trace shows material CPU time and replay tests match. |
+| Control | Resolve local commands first, then typed tools, graph and scoped Accessibility. Keep cursor fallback opt-in for typed work and disabled for speech. Preserve per-session desktop gating. | Promote repeated fallbacks to typed adapters after measured failures. |
+| Providers | Keep the selected connection including ChatGPT. Avoid extra preparation calls for voice. Isolate voice requests from potentially privileged typed context. | Compare time, verified outcomes, reported tokens and actual cost separately. Subscription dollars per turn are unknown. |
+| Storage | Persist explicit hands-free consent. Keep transient listening data in process. Completed requests still follow regular task history and provider policies. | Review retention before adding diagnostics. |
+| Verification | Replay audio and synthetic session state locally, separately from real subscription tests. Keep the previous bundle available. | Gate release on physical microphone, permission and energy checks. |
