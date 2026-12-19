@@ -403,6 +403,63 @@ def _observe(ctx: Context, app: str | None, scope_hint: str | None = None, **kw)
     return text, raw
 
 
+DEICTIC = re.compile(r"\b(this|these|here|current(ly)?|selected|selection|highlighted|focused|"
+                     r"window|page|tab|screen|on screen|open (one|doc|file|page))\b", re.I)
+
+
+def glance(ctx: Context, pid: int, deep: bool = True, budget: int = 900) -> dict | None:
+    """What the user was looking at when they invoked the agent, for the first message.
+
+    `header` is always cheap: the app, its window title and what the window shows (document/URL).
+    `detail` adds the selection and a compact AX outline, seeded as the last snapshot so the model's
+    next `ax tree` is a diff. With it the first step acts instead of looking: one round trip, and that
+    round trip's whole prompt, saved. Returns None when the pid is not a regular app.
+    """
+    from AppKit import NSRunningApplication
+
+    app = NSRunningApplication.runningApplicationWithProcessIdentifier_(pid)
+    if app is None or app.activationPolicy() != 0:
+        return None
+    name = app.localizedName() or "?"
+    root = _app_el(app)
+    win = _get(root, "AXFocusedWindow") or _get(root, "AXMainWindow")
+    header = f"Frontmost app when invoked: {name}"
+    if win is not None:
+        title = _scalar(_get(win, "AXTitle"))
+        if title:
+            header += f' — window "{_clip(str(title), 100)}"'
+        doc = _scalar(_get(win, "AXDocument"))
+        if doc:
+            header += f" · showing {_clip(str(doc), 160)}"
+    detail = ""
+    if deep:
+        parts = []
+        focused = _get(root, "AXFocusedUIElement")
+        sel = _scalar(_get(focused, "AXSelectedText")) if focused is not None else None
+        if isinstance(sel, str) and sel.strip():
+            parts.append(f"selected text: {_clip(sel, 600)!r}")
+        old = ctx.result_budget
+        ctx.result_budget = budget
+        try:
+            text, _raw = _observe(ctx, name)
+        finally:
+            ctx.result_budget = old
+        text, _ = ctx.fit(text, budget)
+        parts.append("ax tree (ids valid):\n" + text)
+        detail = "\n".join(parts)
+    return {"app": name, "header": header, "detail": detail}
+
+
+def wants_detail(task: str, app: str) -> bool:
+    """Does the task point at what is on screen?"""
+    return bool(DEICTIC.search(task)) or (len(app) > 2 and app.lower() in task.lower())
+
+
+def forget(ctx: Context, app: str):
+    """Drop a seeded snapshot the model never saw, so its next `ax tree` is full, not a diff."""
+    _state(ctx).last.pop(app, None)
+
+
 # ---------------------------------------------------------------- commands
 
 def _flags(args: list[str]) -> tuple[list[str], dict]:

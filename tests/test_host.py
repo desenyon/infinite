@@ -148,3 +148,109 @@ def test_tool_signals_reach_the_app(tmp_path):
     h.agent.registry.ctx.signal("target", kind="point", verb="click", x=5, y=6, w=0, h=0, label="5,6")
     assert out.wait("target")["verb"] == "click"
     out.wait("idle")
+
+
+def test_prepare_reuses_registry_and_injects_glance(tmp_path, monkeypatch):
+    """Typing → prepare builds the run (registry + frontmost-app glance) ahead of Enter."""
+    from infinite.tools import ax_macos
+
+    calls = []
+
+    def fake_glance(ctx, pid, deep=True, budget=900):
+        calls.append(pid)
+        ax_macos._state(ctx).last["Notes"] = "app Notes\n#3 textarea"  # seeded snapshot
+        return {"app": "Notes", "header": "Frontmost app when invoked: Notes", "detail": "ax tree (ids valid):\n#3 textarea"}
+
+    monkeypatch.setattr(ax_macos, "glance", fake_glance)
+    seen = []
+
+    def script(msgs):
+        seen.append(msgs[0].text)
+        return "done ok"
+
+    out = Pipe()
+    h = Host(out=out, state_dir=str(tmp_path / "s"), make_provider=lambda m: Fake(script))
+    h._glance = lambda reg, pid: fake_glance(reg.ctx, pid) if pid else None  # AX may be unavailable in CI
+    base = {"provider": "fake", "cwd": str(tmp_path), "toolsets": "", "context_pid": 42, "no_macros": True}
+    h.prepare(dict(base, type="prepare"))
+    assert out.wait("prewarmed")["ok"] and h.prepared
+    prepared_reg = h.prepared["reg"]
+    h.start(dict(base, type="start", task="summarize this note"))
+    ctx_ev = out.wait("context")
+    assert ctx_ev["prepared"] and ctx_ev["detail"] and calls == [42]
+    out.wait("finish")
+    assert h.agent.registry is prepared_reg
+    assert "Frontmost app when invoked: Notes" in seen[0] and "#3 textarea" in seen[0]
+
+    # A task that doesn't point at the screen gets the one-line header only, and the seeded
+    # snapshot is dropped so the model's first `ax tree` is complete rather than a diff.
+    out.wait("idle")
+    h.prepare(dict(base, type="prepare"))
+    out.cv.acquire(); out.msgs.clear(); out.cv.release()
+    h.start(dict(base, type="start", task="find big files in Downloads"))
+    ev = out.wait("context")
+    assert not ev["detail"]
+    out.wait("finish")
+    assert "#3 textarea" not in seen[-1] and "Notes" in seen[-1]
+    assert "Notes" not in ax_macos._state(h.agent.registry.ctx).last
+    out.wait("idle")
+
+
+def test_ready_is_fast_and_permissions_follow(tmp_path):
+    import queue
+
+    out = Pipe()
+    h = Host(out=out, state_dir=str(tmp_path / "s"))
+    lines: queue.Queue = queue.Queue()
+    t = threading.Thread(target=h.serve, args=(iter(lines.get, None),), daemon=True)
+    t0 = time.monotonic()
+    t.start()
+    ready = out.wait("ready")
+    assert "permissions" not in ready and time.monotonic() - t0 < 0.15
+    out.wait("permissions")
+    lines.put(None)
+    t.join(5)
+
+
+def test_prewarm_is_throttled_and_env_updates(tmp_path, monkeypatch):
+    warms = []
+
+    class Warm(Fake):
+        def prewarm(self, system):
+            warms.append(system)
+            return None
+
+    prov = Warm(["done"])
+    out = Pipe()
+    h = Host(out=out, state_dir=str(tmp_path / "s"), make_provider=lambda m: prov)
+    msg = {"type": "prepare", "provider": "anthropic", "cwd": str(tmp_path), "toolsets": ""}
+    h.prepare(msg)
+    h.prepare(msg)
+    assert len(warms) == 1 and "emitting commands" in warms[0]
+    monkeypatch.delenv("INFINITE_TEST_API_KEY", raising=False)
+    h.handle({"type": "env", "vars": {"INFINITE_TEST_API_KEY": "x", "HOME": "/nope"}})
+    import os
+    assert os.environ["INFINITE_TEST_API_KEY"] == "x" and os.environ["HOME"] != "/nope"
+    monkeypatch.delenv("INFINITE_TEST_API_KEY")
+
+
+def test_live_glance_on_this_mac(tmp_path):
+    """Real AX read of the frontmost app (skipped without Accessibility)."""
+    import sys
+
+    import pytest
+
+    if sys.platform != "darwin":
+        pytest.skip("macOS only")
+    import ApplicationServices as AS
+    from AppKit import NSWorkspace
+
+    if not AS.AXIsProcessTrusted():
+        pytest.skip("no Accessibility permission")
+    from infinite.tools import Context, ax_macos
+
+    app = NSWorkspace.sharedWorkspace().frontmostApplication()
+    ctx = Context()
+    t0 = time.monotonic()
+    g = ax_macos.glance(ctx, app.processIdentifier(), deep=True)
+    assert g and g["header"].startswith("Frontmost app when invoked:") and time.monotonic() - t0 < 3

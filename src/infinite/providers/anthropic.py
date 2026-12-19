@@ -46,6 +46,12 @@ class Anthropic(Provider):
             "messages": out,
         }
 
+    def prewarm(self, system: str) -> Usage:
+        """One-token call that writes the system prompt to the cache. The run's first request then
+        reads it (0.1x input on 5.x) instead of writing it, so the warm-up roughly pays for itself
+        and the first step's time to first token drops."""
+        return self.complete(system, [Msg("user", "ready?")], 1).usage
+
     def complete(self, system: str, msgs: list[Msg], max_tokens: int = 1024) -> Completion:
         data = post_json(self.client, self.url, self.build(system, msgs, max_tokens), self.headers)
         text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")

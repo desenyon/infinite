@@ -44,6 +44,18 @@ class OpenAICompat(Provider):
         body["max_completion_tokens" if self.official else "max_tokens"] = max_tokens
         return body
 
+    @property
+    def local(self) -> bool:
+        return any(h in self.url for h in ("://localhost", "://127.0.0.1", "://[::1]"))
+
+    def prewarm(self, system: str) -> Usage | None:
+        """Local servers: a 1-token call loads the model and its KV prefix (Ollama cold loads take
+        seconds). Hosted: just open the TLS connection; their prefix cache starts at 1024 tokens."""
+        if self.local:
+            return self.complete(system, [Msg("user", "ready?")], 1).usage
+        self.client.get(self.url.rsplit("/chat/completions", 1)[0] + "/models", headers=self.headers)
+        return None
+
     def complete(self, system: str, msgs: list[Msg], max_tokens: int = 1024) -> Completion:
         data = post_json(self.client, self.url, self.build(system, msgs, max_tokens), self.headers)
         choice = (data.get("choices") or [{}])[0]

@@ -177,11 +177,11 @@ class Agent:
                            time.monotonic() - t0, first_token)
 
     # -------------------------------------------------------------- main loop
-    def run(self, task: str, use_macros: bool = True) -> RunResult:
+    def run(self, task: str, use_macros: bool = True, context: str = "") -> RunResult:
         model = self.provider.model
         ledger = Ledger(os.path.join(self.state_dir, "runs"), task, self.provider.name, model,
                         budget=self.budget, cost_fn=lambda u: pricing.cost(model, u, self.cache_ttl))
-        history = History(prompts.task_message(task, self.registry.ctx.cwd), self.budget,
+        history = History(prompts.task_message(task, self.registry.ctx.cwd, context), self.budget,
                           image_provider="anthropic" if self.provider.name == "anthropic" else "openai")
         trajectory: list[str] = []
         self.emit("start", {"task": task, "provider": self.provider.name, "model": model,

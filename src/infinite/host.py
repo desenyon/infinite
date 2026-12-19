@@ -27,7 +27,7 @@ import sys
 import threading
 import time
 
-from . import __version__
+from . import __version__, prompts, tokens
 from .agent import Agent
 from .macros import MacroStore
 from .tools import Context, Registry, Result, default_toolsets
@@ -58,6 +58,10 @@ class Host:
         self.ids = itertools.count(1)
         self.waits: dict[int, list] = {}  # id -> [Event, allow]
         self.answer: list = [threading.Event(), ""]
+        self.provider_cache: dict[tuple, object] = {}  # keeps warm connections across runs
+        self.warmed: dict[tuple, float] = {}
+        self.prepared: dict | None = None  # registry + glance built while the user types
+        self.prep_lock = threading.Lock()
 
     # ------------------------------------------------------------ io
     def send(self, kind: str, /, **data):
@@ -113,6 +117,14 @@ class Host:
                 p["note"] = "" if p["ready"] else "not running"
         self.send("providers", providers=provs)
 
+    def _warm_up(self):
+        self.send("permissions", **self.permissions())
+        try:
+            import httpx  # noqa: F401  first request should not pay for imports
+        except Exception:
+            pass
+        self._probe_local()
+
     @staticmethod
     def permissions() -> dict:
         perms = {"accessibility": None, "screen": None}
@@ -159,41 +171,129 @@ class Host:
         return text or "(no answer)"
 
     # ------------------------------------------------------------ run
+    def _provider(self, msg: dict):
+        from . import demo
+        from .providers import make
+
+        name = msg.get("provider") or "anthropic"
+        if self.make_provider:
+            return self.make_provider(msg)
+        if name == "demo":
+            return demo.provider(float(msg.get("pace", 0.012)))
+        key = (name, msg.get("model") or None, msg.get("base_url") or None, msg.get("api_key") or None,
+               msg.get("cache_ttl", "5m"))
+        p = self.provider_cache.get(key)
+        if p is None:
+            p = self.provider_cache[key] = make(name, key[1], key[2], api_key=key[3], cache_ttl=key[4])
+        return p
+
+    @staticmethod
+    def _toolsets(msg: dict) -> list[str]:
+        raw = msg.get("toolsets", "ax" if sys.platform == "darwin" else "") or ""
+        return [t.strip() for t in raw.split(",") if t.strip()]
+
+    def _registry(self, msg: dict, cwd: str) -> Registry:
+        ctx = Context(cwd=cwd, result_budget=int(msg.get("result_budget", 1200)),
+                      approve=(lambda c: True) if msg.get("yolo") else (lambda c: self._approve(c, "risky")),
+                      on_event=lambda event, data: self.send(event, **data))
+        reg = Registry(default_toolsets(), ctx)
+        for ts in self._toolsets(msg):
+            reg.load([ts])  # unavailable toolsets just stay lazy
+        return reg
+
+    def _glance(self, reg: Registry, pid: int) -> dict | None:
+        if not pid or "ax" not in reg.loaded or reg.toolsets["ax"].check() is not None:
+            return None
+        from .tools import ax_macos
+
+        try:
+            return ax_macos.glance(reg.ctx, pid, deep=True)
+        except Exception:
+            return None
+
+    def prepare(self, msg: dict):
+        """Called while the user types: build the run's registry, read the frontmost app and warm the
+        model, so pressing Enter goes straight to the first token."""
+        if self.busy:
+            return
+        cwd = os.path.abspath(os.path.expanduser(msg.get("cwd") or "~"))
+        key = (cwd, tuple(self._toolsets(msg)), int(msg.get("context_pid") or 0), bool(msg.get("yolo")))
+        t0 = time.monotonic()
+        with self.prep_lock:
+            old = self.prepared
+            if old and old["key"] == key and t0 - old["t"] < 20:
+                reg = None
+            else:
+                if old:
+                    old["reg"].close()
+                reg = self._registry(msg, cwd)
+                self.prepared = {"key": key, "reg": reg, "t": t0, "glance": self._glance(reg, key[2])}
+        g = (self.prepared or {}).get("glance")
+        name = msg.get("provider") or "anthropic"
+        warm = None
+        if name != "demo":
+            wkey = (name, msg.get("model"), msg.get("base_url"), msg.get("cache_ttl", "5m"))
+            ttl = 240 if name == "anthropic" else 60
+            if time.monotonic() - self.warmed.get(wkey, -1e9) > ttl:
+                self.warmed[wkey] = time.monotonic()
+                try:
+                    provider = self._provider(msg)
+                    system = prompts.system((reg or self.prepared["reg"]).prompt_docs())
+                    warm = provider.prewarm(system)
+                except Exception as e:  # warming is best effort
+                    self.warmed.pop(wkey, None)
+                    self.send("prewarmed", provider=name, ok=False, error=str(e)[:200])
+                    return
+        self.send("prewarmed", provider=name, ok=True, ms=round((time.monotonic() - t0) * 1000),
+                  usage=warm, app=g["app"] if g else None)
+
+    def _take_prepared(self, msg: dict, cwd: str) -> tuple[Registry, dict | None] | None:
+        key = (cwd, tuple(self._toolsets(msg)), int(msg.get("context_pid") or 0), bool(msg.get("yolo")))
+        with self.prep_lock:
+            p, self.prepared = self.prepared, None
+        if p and p["key"] == key and time.monotonic() - p["t"] < 120:
+            return p["reg"], p["glance"]
+        if p:
+            p["reg"].close()
+        return None
+
     def start(self, msg: dict):
         if self.busy:
             self.send("error", message="a task is already running")
             return
         from . import demo
-        from .providers import make
 
         name = msg.get("provider") or "anthropic"
         task = (msg.get("task") or "").strip()
         cwd = os.path.abspath(os.path.expanduser(msg.get("cwd") or "~"))
         try:
-            if self.make_provider:
-                provider = self.make_provider(msg)
-            elif name == "demo":
-                provider = demo.provider(float(msg.get("pace", 0.012)))
-                cwd = demo.workspace()
-                task = task or demo.TASK
-            else:
-                provider = make(name, msg.get("model") or None, msg.get("base_url") or None,
-                                api_key=msg.get("api_key") or None, cache_ttl=msg.get("cache_ttl", "5m"))
+            provider = self._provider(msg)
         except ValueError as e:
             self.send("error", message=str(e), provider=name)
             return
+        if name == "demo" and not self.make_provider:
+            cwd = demo.workspace()
+            task = task or demo.TASK
         if not task:
             self.send("error", message="empty task")
             return
 
         self.answer = [threading.Event(), ""]
-        yolo = bool(msg.get("yolo"))
-        ctx = Context(cwd=cwd, result_budget=int(msg.get("result_budget", 1200)),
-                      approve=(lambda c: True) if yolo else (lambda c: self._approve(c, "risky")),
-                      on_event=lambda kind, data: self.send(kind, **data))
-        reg = Registry(default_toolsets(), ctx)
-        for ts in filter(None, (msg.get("toolsets", "ax" if sys.platform == "darwin" else "") or "").split(",")):
-            reg.load([ts.strip()])  # unavailable toolsets just stay lazy
+        hit = self._take_prepared(msg, cwd)
+        reg, g = hit if hit else (self._registry(msg, cwd), None)
+        pid = int(msg.get("context_pid") or 0)
+        if hit is None and pid and name != "demo":
+            g = self._glance(reg, pid)
+        context = ""
+        if g:
+            from .tools import ax_macos
+
+            deep = ax_macos.wants_detail(task, g["app"]) and g["detail"]
+            if not deep:
+                ax_macos.forget(reg.ctx, g["app"])
+            context = g["header"] + ("\n" + g["detail"] if deep else "")
+            self.send("context", app=g["app"], detail=bool(deep), tokens=tokens.count(context),
+                      prepared=hit is not None)
         if msg.get("mode") == "confirm":
             self._supervise(reg)
 
@@ -207,7 +307,7 @@ class Host:
         def run():
             t0 = time.monotonic()
             try:
-                agent.run(task, use_macros=name != "demo" and not msg.get("no_macros"))
+                agent.run(task, use_macros=name != "demo" and not msg.get("no_macros"), context=context)
             except Exception as e:  # never kill the host
                 self.send("error", message=f"{type(e).__name__}: {e}")
             finally:
@@ -280,6 +380,14 @@ class Host:
                                         for m in store.all()])
         elif t == "providers":
             threading.Thread(target=self._probe_local, daemon=True).start()
+        elif t == "prepare":
+            threading.Thread(target=self.prepare, args=(msg,), daemon=True, name="infinite-prepare").start()
+        elif t == "env":
+            allowed = {k: str(v) for k, v in (msg.get("vars") or {}).items()
+                       if k == "PATH" or k.endswith("_API_KEY") or k.startswith("INFINITE_")}
+            os.environ.update(allowed)
+            self.provider_cache.clear()
+            threading.Thread(target=self._probe_local, daemon=True).start()
         elif t == "ping":
             self.send("pong", busy=self.busy)
         else:
@@ -287,9 +395,10 @@ class Host:
 
     def serve(self, inp=None) -> int:
         inp = inp or sys.stdin
+        # Ready first; the 200 ms macOS bridge import and port probes happen behind it.
         self.send("ready", version=__version__, pid=os.getpid(), state=self.state, cwd=os.path.expanduser("~"),
-                  providers=self.providers(), permissions=self.permissions(), platform=sys.platform)
-        threading.Thread(target=self._probe_local, daemon=True).start()
+                  providers=self.providers(), platform=sys.platform)
+        threading.Thread(target=self._warm_up, daemon=True, name="infinite-warm").start()
         for line in inp:
             line = line.strip()
             if not line:
@@ -312,6 +421,8 @@ class Host:
             self.answer[0].set()
         if self.worker:
             self.worker.join(timeout=3)
+        if self.prepared:
+            self.prepared["reg"].close()
         return 0
 
 

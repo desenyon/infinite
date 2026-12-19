@@ -15,6 +15,6 @@ def system(docs: str) -> str:
     return SYSTEM.format(docs=docs)
 
 
-def task_message(task: str, cwd: str) -> str:
+def task_message(task: str, cwd: str, context: str = "") -> str:
     env = f"{platform.system()} {platform.release()} · {platform.machine()} · cwd {cwd} · {time.strftime('%Y-%m-%d')}"
-    return f"Task: {task}\nEnv: {env}"
+    return f"Task: {task}\nEnv: {env}" + (f"\n{context}" if context else "")

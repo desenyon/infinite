@@ -58,6 +58,12 @@ class Provider:
         assert out is not None
         return out
 
+    def prewarm(self, system: str) -> Usage | None:
+        """Get the first real call off to a hot start while the user is still typing: open the
+        connection and, where the backend supports it, put the system prompt in the prefix cache
+        (or load a local model into memory). Default: nothing to warm."""
+        return None
+
     def stream(self, system: str, msgs: list[Msg], max_tokens: int = 1024,
                abort: threading.Event | None = None) -> Iterator[str | Completion]:
         """Yield text deltas, then exactly one Completion. Setting `abort` closes the connection
@@ -120,7 +126,9 @@ def stream_sse(client: "httpx.Client", url: str, body: dict, headers: dict,
 def client(read_timeout: float):
     import httpx  # deferred: ~40ms of CLI startup
 
-    return httpx.Client(timeout=httpx.Timeout(read_timeout, connect=15), http2=False)
+    # Long keep-alive: a prewarmed or previous run's TLS connection is reused by the next call.
+    return httpx.Client(timeout=httpx.Timeout(read_timeout, connect=15), http2=False,
+                        limits=httpx.Limits(max_keepalive_connections=4, keepalive_expiry=240))
 
 
 def post_json(client: "httpx.Client", url: str, body: dict, headers: dict, attempts: int = 4) -> dict:

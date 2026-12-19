@@ -222,3 +222,34 @@ def test_pricing():
     u = Usage(input=1_000_000, output=1_000_000, cache_read=1_000_000, cache_write=1_000_000)
     assert pricing.cost("claude-sonnet-5-5", u) == 2 + 10 + 0.10 + 2.5
     assert pricing.cost("mystery-model", u) is None
+
+
+def test_anthropic_prewarm_caches_system(tmp_path):
+    bodies = []
+
+    def handler(req):
+        bodies.append(json.loads(req.content))
+        return httpx.Response(200, json={"content": [{"type": "text", "text": "y"}], "stop_reason": "max_tokens",
+                                         "usage": {"input_tokens": 3, "output_tokens": 1,
+                                                   "cache_creation_input_tokens": 900}})
+
+    p = Anthropic("claude-sonnet-5-5", "k", client=httpx.Client(transport=httpx.MockTransport(handler)))
+    u = p.prewarm("SYSTEM")
+    b = bodies[0]
+    assert b["max_tokens"] == 1 and b["system"][0]["cache_control"] and b["system"][0]["text"] == "SYSTEM"
+    assert u.cache_write == 900
+
+
+def test_openai_prewarm_local_vs_hosted():
+    seen = []
+
+    def handler(req):
+        seen.append((req.method, req.url.path))
+        if req.method == "GET":
+            return httpx.Response(200, json={"data": []})
+        return httpx.Response(200, json={"choices": [{"message": {"content": ""}}], "usage": {"prompt_tokens": 9, "completion_tokens": 1}})
+
+    mk = lambda url: OpenAICompat("m", None, url, client=httpx.Client(transport=httpx.MockTransport(handler)))
+    mk("http://localhost:11434/v1").prewarm("S")
+    mk("https://api.openai.com/v1").prewarm("S")
+    assert seen == [("POST", "/v1/chat/completions"), ("GET", "/v1/models")]
