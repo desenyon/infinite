@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import threading
 import time
 from dataclasses import dataclass, field
@@ -48,6 +49,40 @@ class ProviderError(RuntimeError):
     pass
 
 
+def retry_after(value: str | None, default: float) -> float:
+    """Accept seconds or HTTP dates. A broken header must not break the retry loop."""
+    if not value:
+        return default
+    try:
+        seconds = float(value)
+    except ValueError:
+        from email.utils import parsedate_to_datetime
+
+        try:
+            when = parsedate_to_datetime(value)
+            if when.tzinfo is None:
+                return default
+            seconds = max(0.0, when.timestamp() - time.time())
+        except (TypeError, ValueError, OverflowError, OSError):
+            return default
+    return seconds if math.isfinite(seconds) and seconds >= 0 else default
+
+
+class ProviderHTTPError(ProviderError):
+    """Only an actual HTTP status can authorize an authentication retry."""
+
+    def __init__(self, response: "httpx.Response", *, include_body: bool):
+        self.status = response.status_code
+        message = f"HTTP {self.status}"
+        if self.status == 429:
+            delay = retry_after(response.headers.get("retry-after"), 0)
+            message += f" (retry in {math.ceil(delay)}s)" if delay else " (rate limited)"
+        if include_body:
+            response.read()
+            message += f": {response.text[:500]}"
+        super().__init__(message)
+
+
 class Provider:
     name = "base"
     model = ""
@@ -69,7 +104,7 @@ class Provider:
     def stream(self, system: str, msgs: list[Msg], max_tokens: int = 1024,
                abort: threading.Event | None = None) -> Iterator[str | Completion]:
         """Yield text deltas, then exactly one Completion. Setting `abort` closes the connection
-        early: generation stops and no further output tokens are billed."""
+        early when the next event arrives. Aborted usage may be unknown."""
         c = self.complete(system, msgs, max_tokens)
         yield c.text
         yield c
@@ -79,7 +114,8 @@ RETRY = (408, 409, 429, 500, 502, 503, 504, 529)
 
 
 def stream_sse(client: "httpx.Client", url: str, body: dict, headers: dict,
-               abort: threading.Event | None = None, attempts: int = 4) -> Iterator[tuple[str | None, dict]]:
+               abort: threading.Event | None = None, attempts: int = 4,
+               *, include_error_body: bool = True) -> Iterator[tuple[str | None, dict]]:
     """POST and yield (event, data) from a server-sent-event stream. Retries only before the
     first event, so a retry never duplicates output."""
     import httpx
@@ -90,15 +126,17 @@ def stream_sse(client: "httpx.Client", url: str, body: dict, headers: dict,
             return
         started = False
         try:
-            with client.stream("POST", url, json=body, headers=headers) as r:
+            with client.stream("POST", url, json=body, headers=headers, follow_redirects=False) as r:
+                if abort is not None and abort.is_set():
+                    return
                 if r.status_code in RETRY and i < attempts - 1:
-                    r.read()
-                    (abort or threading.Event()).wait(min(float(r.headers.get("retry-after", delay) or delay), 60))
+                    wait = retry_after(r.headers.get("retry-after"), delay)
+                    r.close()
+                    (abort or threading.Event()).wait(min(wait, 60))
                     delay *= 2
                     continue
-                if r.status_code >= 400:
-                    r.read()
-                    raise ProviderError(f"HTTP {r.status_code}: {r.text[:500]}")
+                if not r.is_success:
+                    raise ProviderHTTPError(r, include_body=include_error_body)
                 event, fields = None, []
                 for line in r.iter_lines():
                     if abort is not None and abort.is_set():
@@ -153,8 +191,8 @@ def post_json(client: "httpx.Client", url: str, body: dict, headers: dict, attem
             time.sleep(delay)
             delay *= 2
             continue
-        if r.status_code in (408, 409, 429, 500, 502, 503, 504, 529) and i < attempts - 1:
-            wait = float(r.headers.get("retry-after", delay) or delay)
+        if r.status_code in RETRY and i < attempts - 1:
+            wait = retry_after(r.headers.get("retry-after"), delay)
             time.sleep(min(wait, 60))
             delay *= 2
             continue
