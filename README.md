@@ -1,6 +1,6 @@
 # Infinite
 
-A Mac command bar and local agent runtime. Ask for an outcome, inspect the proposed changes and check the result. The same Python registry serves the Swift app, terminal, dashboard and MCP.
+A voice-first Mac assistant with a local agent runtime. Ask for an outcome, inspect the proposed changes and check the result. The same Python registry serves the Swift app, terminal, dashboard and MCP.
 
 **Native** is the default for new Mac users. It handles a small set of exact requests on device. Choose a model for open-ended tasks. Even with a model selected, known requests take the direct path before inference.
 
@@ -26,9 +26,19 @@ open app/build/Infinite.app
 
 Chromium is optional and installed separately. The local build bundles Python and locked wheels. It is ad hoc signed for development. Set `INFINITE_BIN` at build time for an external backend. Use ⌥Space for the command bar. Hold it for voice. Settings controls accounts, keys, models, window context and review mode. Leave window sharing off to avoid adding the active app to model prompts automatically.
 
+## Say “Hey Infinite”
+
+Infinite starts in the notch without opening the keyboard panel. Build with a macOS 26 or newer SDK. Select **Set up Hey Infinite** in the notch, turn on **Hey Infinite** under Voice, and grant Infinite microphone access. Hands-free requires macOS 26+ with installed English speech assets. The microphone symbol indicates active listening. Select **Mute Hey Infinite** or say “Hey Infinite, stop listening” to turn it off. Background recognition runs on this Mac, uses energy and consumes no model quota. Anyone nearby can trigger the wake phrase.
+
+- Say “Hey Infinite, show my sessions”, “new Infinite”, “switch to Infinite two”, “pull out”, “open settings”, “stop task” or “cancel”. Repeat the wake phrase for each command. These controls run locally.
+- **Speak** takes one command without enabling hands-free. Hold ⌥ Space to send on release. Tap it to type and press ⌘ R for recent tasks. The mic inside the keyboard panel dictates a draft for review. Older supported Macs need on-device dictation and Speech Recognition permission for manual speech.
+- After a pause, a spoken task goes to the selected provider and can use its quota. Voice requests use Confirm mode, disable pointer and code, and omit automatic window sharing. Check the waiting row to review a change. Switching between spoken submissions and keyboard tasks starts a fresh conversation context. Typed drafts stay intact.
+
+[Watch the listening animation](Developer/Previews/Astra.mp4) · [Plan](Developer/PLAN.md) · [Decisions](Developer/ARCHITECTURE.md) · [Verification](Developer/STATUS.md) · [Changelog](Developer/CHANGELOG.md)
+
 ## The notch
 
-Click the black strip at the top of the display. **New Infinite** opens a separate conversation with its own host, graph, approvals and browser. Each numbered row reopens that session. The highlight marks the selection. Blue means working, amber needs attention and green means finished. The square stops only that task. Closing an idle row ends that session. The files, account and Mac are still shared. Give concurrent tasks separate output paths.
+Click the black strip at the top of the display. **+** creates a separate conversation with its own host, graph, approvals and browser. Each numbered row reopens that session. The highlight marks the selection. Blue activity means working, amber needs attention and a checkmark means finished. The square stops only that task. Closing an idle row ends that session. The files, account and Mac are still shared. Give concurrent tasks separate output paths.
 
 The composer collapses when a task starts. To keep it visible, turn on **Settings → Agent → Keep panel open**. Progress and review requests update the notch locally, with no model polling or routing calls.
 
@@ -36,7 +46,7 @@ Click the minimize icon in a row, choose the items and confirm. **Apps** hides a
 
 Only the selected, unparked session can start desktop-dependent commands. File operations, model requests and isolated headless browser work can continue in the background. Desktop commands wait locally. Already running actions can finish. This does not create a separate desktop or guarantee every app will keep running when hidden. The cursor remains off by default.
 
-To request Accessibility for the exact build, launch it with `open -n app/build/preview/Infinite.app --args --accessibility` or use Grant in Settings. Choose Infinite under **System Settings → Privacy & Security → Accessibility**. If needed, add the correct app with **+**. A new ad hoc build may require reauthorization.
+To request Accessibility for the exact build, launch it with `open -n app/build/Infinite.app --args --accessibility` or use Grant in Settings. Choose Infinite under **System Settings → Privacy & Security → Accessibility**. If needed, add the correct app with **+**. A new ad hoc build may require reauthorization.
 
 [Notch preview and verification](docs/audit/notch.md) · [Implementation plan](docs/superpowers/plans/2026-12-18-notch.md)
 

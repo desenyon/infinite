@@ -24,3 +24,7 @@
 - Added a reproducible, microphone-free stream test. Measured a delayed wake from the long-form engine and switched to Apple short dictation where installed. Kept the long-form fallback.
 - Used speech level plus transcript stability to avoid a second full pause after the recognizer finishes.
 - Removed the automatic keyboard window from scripted runs. Added a no-preparation dictation path and show the effective confirmation policy during spoken runs.
+
+### Preview validation
+
+- Verified the signed development build, isolated native and ChatGPT app run, speech replays and inactive launch. Recorded the measured delays, token counts and remaining hardware checks in [Status](STATUS.md).

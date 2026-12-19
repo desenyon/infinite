@@ -148,7 +148,7 @@ struct NotchView: View {
     private var group: Infinites { notch.workspace }
     private var tint: Color { group.waiting > 0 ? Theme.warn : Color(hex: 0xA9C7FF) }
 
-var body: some View {
+    var body: some View {
         Group {
             if notch.voice.visible {
                 VoiceSurface(voice: notch.voice, session: group.selected)
