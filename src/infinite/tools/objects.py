@@ -17,7 +17,7 @@ from functools import cache
 from pathlib import Path
 
 from ..dsl import Action
-from . import Context, Result, Tool, Toolset, UncertainEffect, UsageError
+from . import Context, Denied, Result, Tool, Toolset, UncertainEffect, UsageError
 
 APPS = {"notes": "Notes", "reminders": "Reminders", "events": "Calendar"}
 VERBS = {"files": ("lines", "copy"), "notes": ("read", "rename"),
@@ -42,6 +42,16 @@ class Node:
         return self.kind, self.row["parent"], self.row["id"]
 
 
+@dataclass(frozen=True)
+class FilePage:
+    """The last displayed file page, never a directory-content cache."""
+    parent: str
+    listing: tuple
+    query: str
+    refs: tuple[str, ...]
+    more: bool
+
+
 class Graph:
     """Opaque handles stay stable inside a conversation. Never recycle an evicted ID."""
 
@@ -49,6 +59,7 @@ class Graph:
         self.ids = {}
         self.nodes = OrderedDict()
         self.sequence = 0
+        self.page: FilePage | None = None
 
     def observe(self, node):
         key = node.key
@@ -228,7 +239,14 @@ def _files(ctx, args):
         if not needle or "/" in needle:
             raise UsageError("expected a filename fragment")
         args = args[:-2]
-    if "--name" in args or "--after" in args:
+    exact = None
+    if len(args) >= 2 and args[-2] == "--named":
+        exact = args[-1]
+        if (after or needle or not exact or exact.startswith(".") or "/" in exact
+                or not exact.isprintable()):
+            raise UsageError("expected a single visible filename")
+        args = args[:-2]
+    if any(flag in args for flag in ("--name", "--named", "--after", "--next", "--shown", "--size")):
         raise UsageError("use [DIR] [--name TEXT] [--after @ID]")
     folder = Path(ctx.cwd) / Path(" ".join(args) or ".").expanduser()
     parent = str(folder.resolve())
@@ -237,6 +255,14 @@ def _files(ctx, args):
     listing = _version(os.stat(parent))
     if after and after.row["listing"] != listing:
         raise UsageError("folder changed, refresh objects")
+    if exact:
+        # An explicit filename needs a single name lookup, even in a huge
+        # directory. Match the filesystem's own case and normalization rules.
+        row = _file(Path(parent) / exact)
+        row["listing"] = listing
+        if listing != _version(os.stat(parent)):
+            raise UsageError("folder changed during lookup, refresh objects")
+        return [row], needle, parent, listing
     rows = []
     # Search names before stat. Stop after one extra eligible item and never
     # retain a live iterator or a directory snapshot between requests.
@@ -268,15 +294,117 @@ def _files(ctx, args):
         raise UsageError("continuation missing, refresh objects")
     if listing != _version(os.stat(parent)):
         raise UsageError("folder changed during scan, refresh objects")
-    return rows, needle
+    return rows, needle, parent, listing
+
+
+def _check_target(ctx, args):
+    """Reapply rules that target a concrete path hidden behind a page or handle."""
+    if not ctx.policy:
+        return
+    command = shlex.join(["objects", "files", *args])
+    rule = ctx.policy.verdict(command)
+    if rule and rule[0] == "deny":
+        raise Denied("file query denied by policy")
+    if rule and rule[0] == "confirm":
+        ctx.require_review(_display(command), "policy")
+
+
+def _metadata(ctx, ref):
+    _check(ctx)
+    node = graph(ctx).nodes.get(ref)
+    if not node or node.kind != "files":
+        raise UsageError("unknown file handle, refresh objects")
+    row = node.row
+    info = os.lstat(row["id"])
+    if not stat.S_ISREG(info.st_mode) or _version(info) != row["version"]:
+        raise UsageError("source changed, refresh objects")
+    return row
+
+
+def _sizes(ctx, refs):
+    if not 1 <= len(refs) <= 2 or len(set(refs)) != len(refs):
+        raise UsageError("expected one or two distinct file handles")
+    for ref in refs:
+        node = graph(ctx).nodes.get(ref)
+        if not node or node.kind != "files":
+            raise UsageError("unknown file handle, refresh objects")
+        _check_target(ctx, [node.row["parent"], "--named", node.row["name"]])
+    rows = [_metadata(ctx, ref) for ref in refs]
+    sizes = [row["version"][2] for row in rows]
+    if len(refs) == 1:
+        text = f"{sizes[0]} bytes · {refs[0]} {_display(rows[0]['name'])}"
+        data = {"ref": refs[0], "bytes": sizes[0]}
+    else:
+        relation = "=" if sizes[0] == sizes[1] else ">" if sizes[0] > sizes[1] else "<"
+        text = f"{refs[0]} ({sizes[0]} bytes) {relation} {refs[1]} ({sizes[1]} bytes)"
+        data = {"sizes": dict(zip(refs, sizes))}
+    _check(ctx)
+    return Result(text, data=data, observe=True, verified=True)
+
+
+def _summary(ctx, key):
+    """Read current metadata only. Never silently extrapolate from a partial page."""
+    page = graph(ctx).page
+    if page is None:
+        raise UsageError("list files first")
+    _check_target(ctx, [page.parent, "--shown", key])
+    rows = [(ref, _metadata(ctx, ref)) for ref in page.refs]
+    _check(ctx)
+    if _version(os.stat(page.parent)) != page.listing:
+        raise UsageError("folder changed, refresh objects")
+    data = dict(count=len(rows), more=page.more)
+    scope = f"{len(rows)} {'file' if len(rows) == 1 else 'files'} shown" + (" · more available" if page.more else "")
+    if key == "count":
+        text = scope
+    elif key == "total":
+        data["bytes"] = sum(row["version"][2] for _, row in rows)
+        text = f"{data['bytes']} bytes · {scope}"
+    elif key in ("largest", "smallest", "newest", "oldest"):
+        if not rows:
+            raise UsageError("no files shown")
+        by_size = key in ("largest", "smallest")
+        field = 2 if by_size else 3
+        best = max if key in ("largest", "newest") else min
+        value = best(row["version"][field] for _, row in rows)
+        tied = [(ref, row) for ref, row in rows if row["version"][field] == value]
+        ref, row = tied[0]
+        data["refs"] = [r for r, _ in tied]
+        data["bytes" if by_size else "mtime_ns"] = value
+        detail = (f"{value} bytes" if by_size else
+                  datetime.datetime.fromtimestamp(value / 1e9, datetime.timezone.utc).isoformat())
+        tie = f" · {len(tied)} tied" if len(tied) > 1 else ""
+        text = f"{ref} {_display(row['name'])} · {detail}{tie} · {scope}"
+    else:
+        raise UsageError()
+    return Result(text, data=data, observe=True, verified=True)
+
+
+def _next_page(ctx, page):
+    if not page or not page.more:
+        raise UsageError("no next file page")
+    args = [page.parent]
+    if page.query:
+        args += ["--name", page.query]
+    args += ["--after", page.refs[-1]]
+    _check_target(ctx, args)
+    return args
 
 
 def _list(a, ctx):
     if not a.args or a.args[0] not in VERBS:
         raise UsageError()
     kind, *rest = a.args
+    index = graph(ctx)
+    if kind == "files" and rest and rest[0] == "--size":
+        return _sizes(ctx, rest[1:])
+    if kind == "files" and len(rest) == 2 and rest[0] == "--shown":
+        return _summary(ctx, rest[1])
+    # A failed discovery must never leave an older page as the implicit target.
+    page, index.page = index.page, None
     if kind == "files":
-        rows, query = _files(ctx, rest)
+        if rest == ["--next"]:
+            rest = _next_page(ctx, page)
+        rows, query, parent, listing = _files(ctx, rest)
     else:
         query = " ".join(rest)
         ctx.app_guard(APPS[kind])
@@ -285,7 +413,6 @@ def _list(a, ctx):
         rows = app_rows(kind, query)
     _check(ctx)
     lines, items = [], []
-    index = graph(ctx)
     if rows:
         lines.append(f"{kind} [{', '.join(VERBS[kind])}]")
     for row in rows[:50]:
@@ -300,6 +427,8 @@ def _list(a, ctx):
         detail = row.get("start", "completed" if row.get("completed") else "")
         lines.append(f"{ref} {label} {detail}".rstrip())
     data = dict(items=items, more=len(rows) > 50)
+    if kind == "files":
+        index.page = FilePage(parent, listing, query, tuple(item["ref"] for item in items), data["more"])
     if data["more"] and kind == "files":
         data["after"] = items[-1]["ref"]
         lines.append(f"… --after {data['after']}")
@@ -412,10 +541,44 @@ def _file_command(a, ctx):
     return execute(ctx, Node("files", "", _file(path)), a.name, a.args[-1])
 
 
+_NUMBERS = "one two three four five six seven eight nine ten".split()
+_HANDLE = r"object (?:number |@|#)?([1-9][0-9]{0,8}|" + "|".join(_NUMBERS) + ")"
+
+
+def _ref(number):
+    return "@" + (number if number.isdigit() else str(_NUMBERS.index(number) + 1))
+
+
+def _file_query(*args):
+    fields = ["files", *args]
+    return Action("objects", fields, shlex.join(fields), raw=shlex.join(["objects", *fields]))
+
+
+def _page_request(task, spoken):
+    if hit := re.fullmatch(r'(?:find|show)(?: me)? (?:the )?file (?:named|called) '
+                           r'("[^"/\n]+"|[\w+-](?:[\w.+-]*[\w+-])?)[.?]?', task.strip(), re.I):
+        name = hit[1].strip('"')
+        if not name.startswith(".") and name.isprintable():
+            return _file_query("--named", name)
+    if re.fullmatch(r"(?:show|list)(?: me)? (?:the )?next (?:page of )?files[.?]?", spoken):
+        return _file_query("--next")
+    if re.fullmatch(r"(?:how many files (?:are |were )?(?:shown|listed)|count (?:the )?(?:listed|shown) files)[.?]?", spoken):
+        return _file_query("--shown", "count")
+    if re.fullmatch(r"(?:what is the )?(?:total|combined) size of (?:the )?(?:listed|shown) files[.?]?", spoken):
+        return _file_query("--shown", "total")
+    rank = r"(largest|smallest|newest|oldest)"
+    if hit := re.fullmatch(r"which (?:of the (?:listed|shown) files|(?:listed|shown) file) is (?:the )?"
+                           + rank + r"[.?]?", spoken):
+        return _file_query("--shown", hit[1])
+    if hit := re.fullmatch(r"(?:what is|show(?: me)?) the " + rank + r" (?:listed|shown) file[.?]?", spoken):
+        return _file_query("--shown", hit[1])
+    return None
+
+
 def resolve_request(task: str) -> Action | None:
     """Only complete, unambiguous requests with a fixed target qualify."""
     path = r'(?:"[^"\n]+"|[\w./~@+-]+)'
-    if "\n" in task:
+    if "\n" in task or "\r" in task:
         return None
     # Preserve exact path bytes and the original case of search terms.
     spoken = task.strip().casefold()
@@ -423,21 +586,26 @@ def resolve_request(task: str) -> Action | None:
         from .navigation import resolve_navigation
         if command := resolve_navigation(task):
             return command
+    from .launch import launch_request
+    if command := launch_request(spoken):
+        return command
     if re.fullmatch(r"(?:list|show)(?: me)?(?: the)? files(?: in (?:this|the current) folder)?[.?]?", spoken):
-        return Action("objects", ["files"], "files", raw="objects files")
+        return _file_query()
     match = re.fullmatch(r'(?:find|list|show) files (?:matching|with) ("[^"/\n]+"|[\w.+-]*[\w+-])(?: in the name)?[.?]?',
                          task.strip(), re.I)
     if match:
-        args = ["files", "--name", match[1].strip('"')]
-        return Action("objects", args, shlex.join(args), raw=shlex.join(["objects", *args]))
+        return _file_query("--name", match[1].strip('"'))
+    if "file" in spoken and (action := _page_request(task, spoken)):
+        return action
     # A spoken object number is a session handle, never a list position.
-    hit = re.fullmatch(r"(?:count (?:the )?lines in|how many lines (?:are )?in) object "
-                       r"(?:number |@|#)?([1-9][0-9]{0,8}|one|two|three|four|five|six|seven|eight|nine|ten)[.?]?", spoken)
+    if hit := re.fullmatch(r"(?:how big is|what is the size of|size of) " + _HANDLE + r"[.?]?", spoken):
+        return _file_query("--size", _ref(hit[1]))
+    if hit := re.fullmatch(r"(?:which is (?:larger|bigger),? |compare (?:the )?sizes of )"
+                           + _HANDLE + r" (?:or|and) " + _HANDLE + r"[.?]?", spoken):
+        return _file_query("--size", _ref(hit[1]), _ref(hit[2]))
+    hit = re.fullmatch(r"(?:count (?:the )?lines in|how many lines (?:are )?in) " + _HANDLE + r"[.?]?", spoken)
     if hit:
-        number = hit[1]
-        if not number.isdigit():
-            number = str("one two three four five six seven eight nine ten".split().index(number) + 1)
-        ref = "@" + number
+        ref = _ref(hit[1])
         return Action("object", [ref, "lines"], f"{ref} lines", raw=f"object {ref} lines")
     for cmd, pattern in [
         ("objects", rf"list (files)(?: ({path}))?"),

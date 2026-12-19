@@ -5,7 +5,17 @@ import time
 from pathlib import Path
 
 from infinite import dsl, prompts, tokens
-from infinite.tools import Context, Registry, default_toolsets
+from infinite.tools import Context, Registry, default_toolsets, objects
+
+
+def _time_query(reg, command, iterations, expected):
+    samples = []
+    for _ in range(iterations):
+        start = time.perf_counter_ns()
+        observed = reg.execute(command)
+        samples.append((time.perf_counter_ns() - start) / 1e6)
+        assert observed.verified and observed.data == expected
+    return statistics.median(samples)
 
 
 def measure():
@@ -28,13 +38,19 @@ def measure():
             assert page.verified and len(page.data["items"]) == 50
             assert not {r["ref"] for r in result.data["items"]}.intersection(r["ref"] for r in page.data["items"])
             target = page.data["items"][-1]
+            # Page summaries must operate on precisely the last 50 observed
+            # handles, including when they represent only part of a directory.
+            aggregate = objects.resolve_request("Total size of the listed files")
+            summary_ms = _time_query(reg, aggregate, 60, dict(count=50, more=True, bytes=0))
+            summary_tokens = tokens.count(reg.execute(aggregate).text)
             find = dsl.parse("objects files --name " + target["name"], reg.commands()).actions[0]
-            searches = []
-            for _ in range(30):
-                start = time.perf_counter_ns()
-                found = reg.execute(find)
-                searches.append((time.perf_counter_ns() - start) / 1e6)
-                assert found.verified and found.data["items"] == [target]
+            expected = dict(items=[target], more=False)
+            search_ms = _time_query(reg, find, 30, expected)
+            # For this corpus the full name has exactly one substring match.
+            # Unambiguous filename requests can skip the fragment scan.
+            named = objects.resolve_request("Find the file named " + target["name"])
+            named_ms = _time_query(reg, named, 30, expected)
+            found = reg.execute(named)
             # Validate the handle observed in the timed path. A stale version
             # must fail closed until the graph has observed the change.
             row = result.data["items"][0]
@@ -47,7 +63,8 @@ def measure():
             observed = reg.execute(lines)
             assert observed.verified and observed.text.startswith("2 lines")
             return dict(median_ms=statistics.median(samples), p95_ms=sorted(samples)[142],
-                        find_median_ms=statistics.median(searches), find_tokens=tokens.count(found.text),
+                        find_median_ms=search_ms, find_tokens=tokens.count(found.text),
+                        named_median_ms=named_ms, summary_median_ms=summary_ms, summary_tokens=summary_tokens,
                         chars=len(result.text), estimated_tokens=tokens.count(result.text),
                         system_tokens=tokens.count(prompts.system(reg.prompt_docs())))
         finally:
