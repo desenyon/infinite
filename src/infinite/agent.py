@@ -188,10 +188,11 @@ class Agent:
                             "run": ledger.id, "budget": self.budget})
 
         if use_macros and self.macros:
-            macro = self.macros.lookup(task)
+            hit = self.macros.match(task)
+            macro, values = hit if hit else (None, {})
             if macro:
-                self.emit("macro", {"name": macro.name, "steps": len(macro.steps)})
-                ok, done, note = self.replay(macro)
+                self.emit("macro", {"name": macro.name, "steps": len(macro.steps), "params": values})
+                ok, done, note = self.replay(macro, values)
                 macro.runs += 1
                 if ok:
                     self.macros.put(macro)
@@ -256,7 +257,7 @@ class Agent:
 
         if status == "done" and use_macros and self.macros and trajectory and \
                 any(not s.startswith("use ") for s in trajectory):
-            m = self.macros.save(MacroStore.auto_name(task), task, trajectory)
+            m = self.macros.learn(task, trajectory)
             self.emit("macro_saved", {"name": m.name, "steps": len(m.steps)})
         self.emit("finish", {"status": status, "answer": answer, "summary": ledger.summary(), "run": ledger.id,
                              "usage": ledger.usage, "cost": ledger.cost(), "steps": ledger.steps})

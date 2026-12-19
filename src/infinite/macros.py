@@ -26,6 +26,7 @@ class Macro:
     task: str
     steps: list[str]
     params: list[str] = field(default_factory=list)
+    kinds: dict[str, str] = field(default_factory=dict)  # param -> literal kind (induced macros)
     created: float = field(default_factory=time.time)
     runs: int = 0
     failures: int = 0
@@ -35,7 +36,85 @@ class Macro:
         missing = [p for p in self.params if p not in values]
         if missing:
             raise ValueError(f"missing params: {', '.join(missing)}")
-        return [PARAM_RE.sub(lambda m: values.get(m.group(1), m.group(0)), s) for s in self.steps]
+        known = set(self.params)  # `{enter}` in a term step or `{a:1}` in a script is not a param
+        return [PARAM_RE.sub(lambda m: values[m.group(1)] if m.group(1) in known else m.group(0), s)
+                for s in self.steps]
+
+
+# Literal kinds that can become parameters, most specific first. Each also defines what a value
+# bound at replay time may look like, so a task can never smuggle shell syntax into a command.
+KINDS: list[tuple[str, str, str]] = [
+    ("url", r"https?://[^\s'\"<>]+", r"https?://[\w\-.~:/?#\[\]@!&'()*+,;=%]+"),
+    ("email", r"[\w.+-]+@[\w-]+\.[\w.-]+", r"[\w.+-]+@[\w-]+\.[\w.-]+"),
+    ("path", r"(?:~|\.{1,2})?/[\w.@%+=:,/-]*[\w/]|~", r"(?:~|\.{1,2})?/?(?:[\w.@%+=:,/-]*[\w/~])?"),
+    ("quoted", r"\"[^\"\n]{1,80}\"|'[^'\n]{1,80}'", r"[^\"'`$\\;|&<>\n]{1,80}"),
+    ("file", r"\b[\w-]+\.[A-Za-z0-9]{1,5}\b", r"[\w-]+(?:\.[\w-]+)*\.[A-Za-z0-9]{1,5}"),
+    ("number", r"(?<![\w.])\d+(?:\.\d+)?[KMGkmg%]?(?![\w.])", r"\d+(?:\.\d+)?[KMGkmg%]?"),
+]
+
+
+def _occurs(val: str) -> re.Pattern:
+    """A literal as a whole token: "5" matches "head -5", not "2025"."""
+    return re.compile(r"(?<![\w.])" + re.escape(val) + r"(?![\w])")
+
+
+def induce(task: str, steps: list[str]) -> tuple[str, list[str], dict[str, str]]:
+    """Turn literals that the task and its steps share into {params}.
+
+    "move the 5 largest files in ~/Downloads to ~/Archive" with steps that mention 5, ~/Downloads
+    and ~/Archive becomes "move the {n1} largest files in {path1} to {path2}". Literals that only the
+    task mentions stay text; literals only the steps use stay constants.
+    Returns (template, steps, kinds by param)."""
+    joined = "\n".join(steps)
+    spans: list[tuple[int, int, str, str]] = []
+    taken = [False] * len(task)
+    for kind, pat, _ in KINDS:
+        for m in re.finditer(pat, task):
+            a, b = m.span()
+            if any(taken[a:b]):
+                continue
+            lit = m.group(0)
+            val = lit[1:-1] if kind == "quoted" else lit
+            if len(val) < 1 or not _occurs(val).search(joined):
+                continue
+            for i in range(a, b):
+                taken[i] = True
+            spans.append((a, b, kind, val))
+    if not spans:
+        return task, steps, {}
+    spans.sort()
+    kinds: dict[str, str] = {}
+    names: dict[str, str] = {}
+    counter: dict[str, int] = {}
+    template, last = [], 0
+    for a, b, kind, val in spans:
+        if val not in names:
+            counter[kind] = counter.get(kind, 0) + 1
+            names[val] = f"{kind}{counter[kind]}"
+            kinds[names[val]] = kind
+        lit = task[a:b]
+        ph = "{" + names[val] + "}"
+        template.append(task[last:a] + (lit[0] + ph + lit[-1] if kind == "quoted" else ph))
+        last = b
+    template.append(task[last:])
+    # Longest values first, so "~/Downloads/x" is replaced before "~/Downloads".
+    out = []
+    for step in steps:
+        for val in sorted(names, key=len, reverse=True):
+            step = _occurs(val).sub(lambda _m, n=names[val]: "{" + n + "}", step)
+        out.append(step)
+    return "".join(template), out, kinds
+
+
+def template_regex(template: str, kinds: dict[str, str]) -> re.Pattern:
+    safe = {k: v for k, _, v in KINDS}
+    parts, last = [], 0
+    for m in PARAM_RE.finditer(template):
+        parts.append(r"\s+".join(re.escape(w) for w in template[last:m.start()].split(" ")))
+        parts.append(f"(?P<{m.group(1)}>{safe.get(kinds.get(m.group(1), ''), r'[\w./~-]+')})")
+        last = m.end()
+    parts.append(r"\s+".join(re.escape(w) for w in template[last:].split(" ")))
+    return re.compile(r"\s*" + "".join(parts).strip() + r"\s*[.!?]*\s*", re.I)
 
 
 class MacroStore:
@@ -46,11 +125,39 @@ class MacroStore:
     def _path(self, name: str) -> str:
         return os.path.join(self.root, re.sub(r"[^\w.-]", "_", name) + ".json")
 
-    def save(self, name: str, task: str, steps: list[str]) -> Macro:
-        params = sorted({p for s in steps for p in PARAM_RE.findall(s)})
-        m = Macro(name, task, steps, params)
+    def save(self, name: str, task: str, steps: list[str], kinds: dict[str, str] | None = None) -> Macro:
+        if kinds is not None:
+            params = sorted(kinds)
+        else:  # hand-written macros: {name} placeholders, minus terminal key names like {enter}
+            from .tools.term import KEYS
+
+            params = sorted({p for s in steps for p in PARAM_RE.findall(s) if p.lower() not in KEYS})
+        m = Macro(name, task, steps, params, kinds or {})
         self.put(m)
         return m
+
+    def learn(self, task: str, steps: list[str]) -> Macro:
+        """Save a finished run, generalized: shared literals become params, so variants replay too."""
+        template, gsteps, kinds = induce(task, steps)
+        if not kinds:
+            return self.save(self.auto_name(task), task, steps, {})
+        return self.save(self.auto_name(template), template, gsteps, kinds)
+
+    def match(self, task: str) -> tuple[Macro, dict[str, str]] | None:
+        """Exact task first, then induced templates whose literal slots fit the task's values."""
+        m = self.lookup(task)
+        if m:
+            return m, {}
+        best = None
+        for m in self.all():
+            if not m.kinds or m.failures > m.runs:
+                continue
+            hit = template_regex(m.task, m.kinds).fullmatch(task.strip())
+            if hit:
+                fixed = len(PARAM_RE.sub("", m.task))
+                if best is None or fixed > best[0]:  # most specific template wins
+                    best = (fixed, m, hit.groupdict())
+        return (best[1], best[2]) if best else None
 
     def put(self, m: Macro):
         with open(self._path(m.name), "w") as f:
