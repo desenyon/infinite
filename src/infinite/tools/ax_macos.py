@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import time
+import threading
 from dataclasses import dataclass, field
 
 from .. import diff, tokens
@@ -40,6 +41,16 @@ ATTRS = ["AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXEnable
          "AXPlaceholderValue", "AXIdentifier", "AXChildren"]
 
 
+_bridge = threading.Lock()
+
+
+def trusted():
+    # PyObjC resolves framework attributes lazily. Serialize first access with the host probe.
+    with _bridge:
+        import ApplicationServices as AS
+        return bool(AS.AXIsProcessTrusted())
+
+
 def _check() -> str | None:
     if sys.platform != "darwin":
         return "macOS only"
@@ -48,7 +59,7 @@ def _check() -> str | None:
         import AppKit  # noqa: F401
     except ImportError:
         return "install extras: uv pip install 'infinite[macos]'"
-    if not AS.AXIsProcessTrusted():
+    if not trusted():
         return "grant Accessibility to this terminal (System Settings > Privacy & Security > Accessibility)"
     return None
 

@@ -66,7 +66,8 @@ class State:
 
     def spawn(self, args: list[str]) -> int:
         self.procs = {pid: p for pid, p in self.procs.items() if p.poll() is None}
-        p = subprocess.Popen([sys.executable, "-m", "infinite.cli", "--state", self.state_dir, *args],
+        interpreter = [sys.executable, "-IB"] if sys.flags.isolated else [sys.executable]
+        p = subprocess.Popen([*interpreter, "-m", "infinite.cli", "--state", self.state_dir, *args],
                              cwd=self.workdir, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                              start_new_session=True)
         self.procs[p.pid] = p

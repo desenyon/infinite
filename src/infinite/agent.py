@@ -1,9 +1,7 @@
-"""The loop: macro replay → (render → stream → execute-as-lines-complete → compact)*.
+"""Resolve direct requests, then stream model steps and verify individual operations.
 
-Pipelining: the model's reply is streamed on a reader thread while the main thread parses it.
-Each command runs the moment its line (or heredoc) is complete, overlapping tool latency with
-generation. If a command fails, the stream is closed immediately: the model stops generating
-commands that would not run anyway, and those output tokens are never billed.
+Only selected reads can run before the provider completes. A session retains its graph,
+tool resources and history across turns. Replay requires an explicit caller.
 """
 from __future__ import annotations
 
@@ -347,6 +345,7 @@ class Agent:
                     self.emit("compact", stats)
         except (KeyboardInterrupt, InterruptedError):
             ledger.usage.estimated = True
+            ledger.unknown = True
             status, answer = "interrupted", "stopped by user"
         except Exception as e:
             ledger.usage.estimated = True

@@ -190,9 +190,9 @@ class Host:
         if sys.platform != "darwin":
             return perms
         try:
-            import ApplicationServices as AS
+            from .tools.ax_macos import trusted
 
-            perms["accessibility"] = bool(AS.AXIsProcessTrusted())
+            perms["accessibility"] = trusted()
         except Exception:
             pass
         try:
@@ -250,7 +250,8 @@ class Host:
 
     @staticmethod
     def _toolsets(msg: dict) -> list[str]:
-        raw = msg.get("toolsets", "ax" if sys.platform == "darwin" else "") or ""
+        preload = sys.platform == "darwin" and msg.get("provider") not in {"demo", "native"} and msg.get("context_pid")
+        raw = msg.get("toolsets", "ax" if preload else "") or ""
         return [t.strip() for t in raw.split(",") if t.strip()]
 
     def _registry(self, msg: dict, cwd: str) -> Registry:

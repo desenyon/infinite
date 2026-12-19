@@ -286,7 +286,7 @@ def cmd_login(args):
     def opener(url):
         import webbrowser
 
-        print(c("2", f"opening your browser to sign in…\n{url}"))
+        print(c("2", "Opening your browser to sign in…"))
         webbrowser.open(url)
 
     try:
@@ -304,7 +304,11 @@ def cmd_login(args):
 def cmd_logout(args):
     from . import auth
 
-    auth.logout(args.account)
+    try:
+        auth.logout(args.account)
+    except RuntimeError as err:
+        print(str(err), file=sys.stderr)
+        return 1
     print(f"disconnected {args.account}")
     return 0
 
@@ -361,8 +365,8 @@ def main(argv=None):
     r.add_argument("--no-macros", action="store_true")
     r.add_argument("--cascade", metavar="MODEL", help="start on --model, escalate to MODEL when it stalls")
     r.add_argument("--escalate-after", type=int, default=2, help="stalled steps before escalating")
-    r.add_argument("--max-cost", type=float, help="stop the run at this many USD")
-    r.add_argument("--max-tokens", type=int, help="stop the run at this many prompt+output tokens")
+    r.add_argument("--max-cost", type=float, help="estimate the next call against a USD budget, requires pricing")
+    r.add_argument("--max-tokens", type=int, help="estimated prompt plus output reservation")
     r.add_argument("-f", "--follow", action="store_true", help="keep the session open for follow-up tasks")
     r.add_argument("-v", "--verbose", action="store_true")
     r.add_argument("--plain", action="store_true", help="line output instead of the live UI")

@@ -1,7 +1,6 @@
 """MCP stdio server: gives any agent host (Claude Code, Codex, Cursor, Zed…) Infinite's tools.
 
-One tool, `run`, takes a batch of protocol commands. A host pays for one small schema instead of
-dozens, gets compressed/diffed observations, and keeps a persistent shell, AX id map and browser.
+Use objects and object for typed actions. The run tool accepts batches of protocol commands.
 """
 from __future__ import annotations
 
@@ -81,7 +80,7 @@ def object_specs():
 def object_call(reg, name, params):
     import shlex
     keys = ["kind", "query"] if name == "objects" else ["ref", "verb", "value"]
-    if set(params) - set(keys) or any(not isinstance(v, str) or "\\n" in v for v in params.values()):
+    if set(params) - set(keys) or any(not isinstance(v, str) or "\n" in v for v in params.values()):
         raise ValueError("Expected single-line object arguments")
     if name == "object" and params.get("verb") not in ("read", "lines", "copy"):
         raise ValueError("Operation requires an interactive client")

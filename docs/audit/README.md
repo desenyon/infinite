@@ -1,5 +1,7 @@
 # Infinite audit · 18 December 2026
 
+> Historical snapshot of c0e86ff. See the [current results and release gates](../superpowers/plans/2026-12-18-infinite.md) for the implementation that followed.
+
 **Make a successful task mean the intended change actually happened.** Infinite can already read a Mac as text, act through a script or shell, and reuse work. The biggest opportunity is deciding when those shortcuts are safe. A replay wrote yesterday’s answer into today’s file and returned success in the offline checks below.
 
 [Implementation plan](../superpowers/plans/2026-12-18-infinite.md) · [Raw results](baseline.json) · [Repeat the probes](../../bench/audit.py) · [Approval](approval.png) · [Settings](settings.png) · [Dashboard](dashboard.png)

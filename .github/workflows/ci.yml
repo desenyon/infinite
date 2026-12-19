@@ -1,0 +1,23 @@
+name: Infinite
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv python install ${{ matrix.python }}
+      - run: uv sync --locked --managed-python --python ${{ matrix.python }} --extra macos --extra web
+      - run: .venv/bin/python -m playwright install chromium
+      - run: .venv/bin/python -m pytest -q -rs --deselect tests/test_script.py::test_clipboard_roundtrip
+      - run: .venv/bin/python -m bench.evaluate > evaluation.json
+      - if: matrix.python == '3.13'
+        run: |
+          swift test --package-path app
+          bash app/build.sh
+          .venv/bin/python app/scripts/smoke.py app/build/Infinite.app

@@ -34,7 +34,7 @@ class Pipe(io.TextIOBase):
                     if m["type"] == kind and all(m.get(k) == v for k, v in match.items()):
                         return m
                 left = end - time.monotonic()
-                assert left > 0, f"no {kind} {match}; got {[m['type'] for m in self.msgs]}"
+                assert left > 0, f"no {kind} {match}; got {[(m['type'], m.get('message')) for m in self.msgs]}"
                 self.cv.wait(left)
 
     def types(self):
