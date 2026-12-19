@@ -52,4 +52,24 @@ struct WindowDisplayTests {
             #expect(ShelfItem.displayName(for: frame, screens: screens) == nil)
         }
     }
+
+    @Test func stagedThumbnailRequiresExactWindowAndSubstantialShrinkage() {
+        let window = ShelfWindow(pid: 11, id: 42)
+        let before = [window: CGSize(width: 260, height: 100)]
+        let strip = CGSize(width: 48, height: 40)
+        #expect(ShelfWindow.thumbnails(before: before, after: [window: strip]) == [11])
+        for after in [
+            [:], before,
+            [ShelfWindow(pid: 12, id: 42): strip],
+            [ShelfWindow(pid: 11, id: 43): strip],
+            [window: .zero],
+            [window: CGSize(width: 48, height: 100)],
+            [window: CGSize(width: 260, height: 40)],
+        ] {
+            #expect(ShelfWindow.thumbnails(before: before, after: after).isEmpty)
+        }
+        #expect(ShelfWindow.thumbnails(before: [:], after: [window: strip]).isEmpty)
+        #expect(ShelfWindow.thumbnails(before: [window: CGSize(width: 1200, height: 800)],
+                                       after: [window: CGSize(width: 400, height: 300)]).isEmpty)
+    }
 }

@@ -15,6 +15,7 @@ struct ShelfItem: Identifiable {
     // Only cheap AppKit reads belong here. Never poll another app's AX tree on the main thread.
     var released: () -> Bool = { false }
     var displayName: String? = nil
+    var wholeApp: NSRunningApplication? = nil
 
     static func apps() -> [NSRunningApplication] {
         NSWorkspace.shared.runningApplications.filter {
@@ -57,7 +58,7 @@ struct ShelfItem: Identifiable {
                      _ = hidden ? app.hide() : app.unhide()
                      return true
                  }
-             }, released: { app.isTerminated || !app.isHidden })
+             }, released: { app.isTerminated || !app.isHidden }, wholeApp: app)
     }
 
     private static func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
@@ -156,6 +157,38 @@ struct ShelfItem: Identifiable {
     }
 }
 
+/// A Stage Manager strip thumbnail can be reported as an unhidden window.
+/// Compare geometry only as a hint. Never use it to choose a restore target.
+struct ShelfWindow: Hashable {
+    let pid: pid_t
+    let id: CGWindowID
+    typealias Sizes = [ShelfWindow: CGSize]
+
+    static func sizes(for pids: Set<pid_t>) -> Sizes {
+        guard !pids.isEmpty,
+              let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else { return [:] }
+        var result: Sizes = [:]
+        for row in rows {
+            guard let pid = row[kCGWindowOwnerPID as String] as? pid_t, pids.contains(pid),
+                  row[kCGWindowLayer as String] as? Int == 0,
+                  let id = row[kCGWindowNumber as String] as? CGWindowID,
+                  let bounds = row[kCGWindowBounds as String] as? [String: Any],
+                  let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { continue }
+            result[Self(pid: pid, id: id)] = frame.size
+        }
+        return result
+    }
+
+    static func thumbnails(before: Sizes, after: Sizes) -> Set<pid_t> {
+        Set(after.compactMap { key, size in
+            guard let prior = before[key], size.width > 0, size.height > 0,
+                  size.width <= 128, size.height <= 128,
+                  size.width * 2 < prior.width, size.height * 2 < prior.height else { return nil }
+            return key.pid
+        })
+    }
+}
+
 /// Observe only while a group is tucked. A manual unhide or quit can
 /// retire application handles without touching any user windows.
 private final class ShelfNotifications {
@@ -185,8 +218,47 @@ final class WindowShelf {
     @ObservationIgnored private var pending = Set<pid_t>()
     @ObservationIgnored private var notifications: ShelfNotifications?
     @ObservationIgnored private var needsReconcile = false
+    @ObservationIgnored private var initialSizes: ShelfWindow.Sizes = [:]
+    @ObservationIgnored private var stageCheck: Task<Void, Never>?
+    private var stagedApps: [ShelfItem] = []
 
     var available: Bool { !busy && parked.isEmpty }
+    var stagedAppName: String? { stagedApps.first?.app }
+
+    /// Only an explicit click may switch Stage Manager groups. Revalidate
+    /// the original process identity and never reopen a manually hidden app.
+    func bringForward() {
+        guard let item = stagedApps.first else { return }
+        if item.position() == .visible, let app = item.wholeApp, !app.activate(options: []) {
+            warning = "Select the app in Stage Manager."
+            return
+        }
+        stagedApps.removeFirst()
+        if stagedApps.isEmpty { warning = "" }
+    }
+
+    private func checkRestoredApps(_ apps: [ShelfItem]) {
+        let before = initialSizes
+        initialSizes = [:]
+        guard !apps.isEmpty, !before.isEmpty else { return }
+        let pids = Set(apps.map(\.pid))
+        stageCheck = Task { [weak self] in
+            // Let the system unhide animation settle without delaying desktop access.
+            do { try await Task.sleep(for: .milliseconds(850)) } catch { return }
+            let after = await Task.detached { ShelfWindow.sizes(for: pids) }.value
+            guard !Task.isCancelled else { return }
+            let small = ShelfWindow.thumbnails(before: before, after: after)
+            let staged = apps.filter { small.contains($0.pid) && $0.position() == .visible }
+            guard !staged.isEmpty else { return }
+            self?.stagedApps = staged
+            self?.warning = "App returned as a thumbnail."
+            // A manually switched group can make this hint stale.
+            do { try await Task.sleep(for: .seconds(30)) } catch { return }
+            guard self?.stagedApps.isEmpty == false else { return }
+            self?.stagedApps = []
+            self?.warning = ""
+        }
+    }
 
     func overlaps(_ pids: Set<pid_t>) -> Bool {
         !pending.isDisjoint(with: pids) || parked.contains { pids.contains($0.pid) }
@@ -237,6 +309,7 @@ final class WindowShelf {
             // Keep the row actionable, but relinquish ownership. A later
             // manual hide belongs to the user and must never be undone.
             notifications = nil
+            initialSizes = [:]
             awaitingPullOut = true
             warning = "Pull out to resume desktop control."
             return
@@ -244,6 +317,7 @@ final class WindowShelf {
         parked = remaining
         if parked.isEmpty {
             notifications = nil
+            initialSizes = [:]
             warning = ""
             availability(true)
         }
@@ -260,6 +334,8 @@ final class WindowShelf {
         }
         let items = selection ?? parked
         guard !items.isEmpty else { return }
+        stageCheck?.cancel()
+        stagedApps = []
         let parking = selection != nil
         let pids = Set(items.map(\.pid))
         if parking && !canPark(pids) {
@@ -274,6 +350,11 @@ final class WindowShelf {
             notifications = ShelfNotifications { [weak self] in self?.reconcile() }
         }
         Task {
+            let apps = items.filter { $0.wholeApp != nil }
+            if parking {
+                let owners = Set(apps.map(\.pid))
+                initialSizes = owners.isEmpty ? [:] : await Task.detached { ShelfWindow.sizes(for: owners) }.value
+            }
             let result = await Task.detached(priority: .userInitiated) {
                 Self.transition(items, parking: parking)
             }.value
@@ -281,6 +362,8 @@ final class WindowShelf {
             pending.removeAll()
             if result.failures > 0 {
                 warning = parking ? "Some items couldn’t be minimized." : "Some items are still hidden. Retry Pull out."
+            } else if !parking {
+                checkRestoredApps(apps)
             }
             busy = false
             if parked.isEmpty { notifications = nil }
