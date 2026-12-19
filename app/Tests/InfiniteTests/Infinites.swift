@@ -128,3 +128,30 @@ func threeRealHosts() async throws {
         #expect(body == "source \(n)")
     }
 }
+
+@MainActor @Test func sessionShelfLifecycle() async throws {
+    _ = NSApplication.shared
+    let group = Infinites()
+    let a = group.selected
+    let b = group.add()
+    let windows = [FakeWindow(), FakeWindow(), FakeWindow()]
+    let controller = NotchController(workspace: group, open: { _ in }, create: {})
+    controller.expand()
+    #expect(controller.expanded && controller.size.height == 238)
+    controller.picker = a
+    controller.choices = windows.map(\.item)
+    controller.marked = Set(controller.choices.map(\.id))
+    controller.minimize()
+    while a.shelf.busy { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(!controller.expanded && controller.size == NotchController.tabSize)
+    #expect(group.parked == 3 && !a.canClose && b.shelf.parked.isEmpty)
+    group.select(b)
+    group.close(a)
+    #expect(group.sessions.count == 2 && group.selected === b)
+    group.select(a)
+    a.shelf.change()
+    while a.shelf.busy { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(group.parked == 0 && windows.allSatisfy { $0.moves == [true, false] })
+    group.close(a)
+    #expect(group.sessions.count == 1 && group.selected === b)
+}

@@ -130,7 +130,6 @@ final class PanelController: NSObject, NSWindowDelegate {
             MainActor.assumeIsolated {
                 self?.panel.orderOut(nil)
                 self?.panel.alphaValue = 1
-                NotificationCenter.default.post(name: .infinitePanelVisibility, object: nil)
             }
         })
     }
@@ -184,10 +183,6 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     func windowDidMove(_ notification: Notification) { topY = panel.frame.maxY }
-}
-
-extension Notification.Name {
-    static let infinitePanelVisibility = Notification.Name("dev.infinite.panelVisibility")
 }
 
 // MARK: - HUD

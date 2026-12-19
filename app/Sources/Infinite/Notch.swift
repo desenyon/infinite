@@ -16,6 +16,7 @@ final class NotchController {
     var loading = false
     private var generation = 0
     @ObservationIgnored private let panel = HUDPanel()
+    @ObservationIgnored private let floating = HUDPanel()
     @ObservationIgnored private var outside: Any?
 
     init(workspace: Infinites, open: @escaping (InfiniteSession) -> Void, create: @escaping () -> Void) {
@@ -29,6 +30,12 @@ final class NotchController {
         panel.hasShadow = true
         panel.isMovable = false
         panel.animationBehavior = .none
+        let voiceHost = NSHostingView(rootView: FloatingView(notch: self))
+        voiceHost.sizingOptions = []
+        floating.contentView = voiceHost
+        floating.hidesOnDeactivate = false
+        floating.isMovable = false
+        floating.animationBehavior = .none
         position()
         panel.orderFrontRegardless()
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
@@ -43,7 +50,7 @@ final class NotchController {
         return try? JSONDecoder().decode(CompanionPlacement.self, from: data)
     }()
     private var target = NSRect.zero
-    private(set) var size = CGSize(width: 128, height: 92)
+    private(set) var size = NotchController.tabSize
 
     var summary: String {
         if let message = voice.notice { return message }
@@ -53,7 +60,7 @@ final class NotchController {
             if voice.finishing { return "Finishing…" }
             if voice.mode == .hold { return "Release to send" }
             if voice.mode == .dictate { return "Dictating…" }
-            return voice.endpoint == .explicit ? "Listening · say “send it” to finish" : "Listening…"
+            return "Listening…"
         }
         let current = workspace.selected
         if current.awaiting { return current.activity }
@@ -66,36 +73,93 @@ final class NotchController {
         return workspace.sessions.count == 1 ? "Infinite" : current.label
     }
 
+    static let tabSize = CGSize(width: 148, height: 25)
+    private(set) var floatingSize = CGSize(width: 82, height: 46)
+    private(set) var label: CompanionLayout?
+    @ObservationIgnored private var resultTimer: Task<Void, Never>?
+    private var showingResult = false
+
+    func showResult() {
+        resultTimer?.cancel()
+        showingResult = true
+        position()
+        resultTimer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            if !Task.isCancelled {
+                self?.showingResult = false
+                self?.position()
+            }
+        }
+    }
+
     private var desiredSize: CGSize {
-        if expanded && !voice.visible {
-            return CGSize(width: 396, height: picker == nil ? 110 + 64 * min(5, workspace.sessions.count) : 378)
-        }
-        let labelWidth = (summary as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)]).width
-        if voice.visible {
-            return CGSize(width: voice.notice == nil ? 340 : 288, height: 124)
-        }
-        return CGSize(width: min(236, max(112, ceil(labelWidth) + 66)), height: 94)
+        if !expanded { return Self.tabSize }
+        return CGSize(width: 396, height: picker == nil ? 110 + 64 * min(5, workspace.sessions.count) : 378)
+    }
+
+    private var showLabel: Bool {
+        voice.visible || workspace.running > 0 || workspace.waiting > 0 || (showingResult && workspace.selected.model.phase == .finished)
+    }
+
+    private var controls: Int {
+        if voice.notice != nil { return 1 }
+        if !voice.visible { return workspace.selected.model.isRunning ? 1 : 0 }
+        if voice.preparing || voice.finishing { return 1 }
+        return !workspace.selected.model.isRunning && !voice.text.isEmpty && voice.mode != .dictate ? 3 : 2
     }
 
     func position() {
         guard let screen = NSScreen.screens.first(where: { $0.companionID == placement?.display })
                 ?? NSScreen.screens.first else { return }
         let area = screen.companionArea
+        let requested = desiredSize
+        let w = min(requested.width, area.width - 16)
+        let h = min(requested.height, area.height - 16)
+        let shelfFrame = CGRect(x: (area.midX - w / 2).rounded(), y: area.maxY - h,
+                                width: w, height: h)
+        if shelfFrame != target {
+            target = shelfFrame
+            size = shelfFrame.size
+            panel.setFrame(shelfFrame, display: true)
+        }
+        let layout = showLabel ? CompanionLayout(title: summary, controls: controls,
+            transcript: voice.visible, available: area.width - 32) : nil
+        label = layout
+        let next = CGSize(width: max(82, (layout?.width ?? 0) + 12),
+                          height: layout.map { 56 + $0.height + 6 } ?? 46)
+        if next != floatingSize { floatingSize = next }
         let fallback = CompanionPlacement(display: screen.companionID, area: area,
-                                           top: CGPoint(x: area.midX, y: area.maxY - 12))
-        let point = placement?.display == screen.companionID ? placement ?? fallback : fallback
-        move(to: point.frame(in: area, size: desiredSize), animated: true)
+            top: CGPoint(x: area.midX, y: area.maxY - Self.tabSize.height - 12))
+        let anchor = placement.flatMap { $0.display == screen.companionID ? $0 : nil } ?? fallback
+        let frame = floatingFrame(anchor, in: area, shelf: shelfFrame)
+        if expanded && !voice.visible && frame.intersects(shelfFrame) {
+            floating.orderOut(nil)
+        } else {
+            if floating.frame != frame { floating.setFrame(frame, display: true) }
+            if !floating.isVisible { floating.orderFrontRegardless() }
+        }
+    }
+
+    private func floatingFrame(_ point: CompanionPlacement, in area: CGRect, shelf: CGRect) -> CGRect {
+        var frame = point.frame(in: area, size: floatingSize)
+        if frame.intersects(shelf) && (!expanded || voice.visible) {
+            frame.origin.y = max(area.minY + 8, shelf.minY - frame.height - 8)
+        }
+        return frame
     }
 
     func drag(to mouse: CGPoint, ended: Bool) {
         guard let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) else { return }
         let area = screen.companionArea
         let point = CompanionPlacement(display: screen.companionID, area: area,
-                                       top: CGPoint(x: mouse.x, y: mouse.y + 30))
+                                       top: CGPoint(x: mouse.x, y: mouse.y + 23))
         placement = point
-        move(to: point.frame(in: area, size: desiredSize), animated: false)
-        if ended, let data = try? JSONEncoder().encode(point) {
-            UserDefaults.standard.set(data, forKey: Self.placementKey)
+        floating.setFrame(floatingFrame(point, in: area, shelf: target), display: true)
+        if ended {
+            if let data = try? JSONEncoder().encode(point) {
+                UserDefaults.standard.set(data, forKey: Self.placementKey)
+            }
+            position()
         }
     }
 
@@ -103,21 +167,6 @@ final class NotchController {
         placement = nil
         UserDefaults.standard.removeObject(forKey: Self.placementKey)
         position()
-    }
-
-    private func move(to frame: CGRect, animated: Bool) {
-        guard target != frame else { return }
-        target = frame
-        if size != frame.size { size = frame.size }
-        guard animated, panel.isVisible, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
-            panel.setFrame(frame, display: true)
-            return
-        }
-        NSAnimationContext.runAnimationGroup { animation in
-            animation.duration = 0.24
-            animation.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.92, 0.25, 1)
-            panel.animator().setFrame(frame, display: true)
-        }
     }
 
     func expand() {
@@ -179,95 +228,106 @@ final class NotchController {
     }
 }
 
-struct NotchView: View {
+struct FloatingView: View {
     let notch: NotchController
     @Environment(\.accessibilityReduceMotion) private var reduce
     private let hover = State(initialValue: false)
     private var group: Infinites { notch.workspace }
-    private var tint: Color { group.waiting > 0 ? Theme.warn : Color(hex: 0xA9C7FF) }
 
     var body: some View {
-        Group {
-            if !notch.expanded || notch.voice.visible {
-                compact
-            } else {
-                Group {
-                    if let session = notch.picker { picker(session) }
-                    else { roster }
-                }
-                .background(.regularMaterial)
-                .background(Color(hex: 0x111322, 0.85))
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .strokeBorder(.white.opacity(0.14), lineWidth: 1))
-                .transition(reduce ? .opacity : .scale(scale: 0.8, anchor: .top).combined(with: .opacity))
-            }
-        }
-        .frame(width: notch.size.width, height: notch.size.height, alignment: .top)
-        .fixedSize()
-        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
-        .foregroundStyle(Theme.text)
-        .environment(\.colorScheme, .dark)
-        .buttonStyle(.plain)
-        .animation(reduce ? nil : .easeOut(duration: 0.2), value: notch.expanded)
-        .onChange(of: group.sessions.count) { notch.position() }
-        .onChange(of: notch.summary) { notch.position() }
-    }
-
-    private var compact: some View {
         let v = notch.voice
         let session = group.selected
-        return VStack(spacing: -2) {
-            InfiniteOrb(active: v.active || group.running > 0 || hover.wrappedValue, level: v.level)
-                .contentShape(Circle())
+        let moving = v.active || group.running > 0 || hover.wrappedValue
+        return VStack(spacing: 8) {
+            Astra(active: moving, level: v.level)
+                .frame(width: 80, height: 46)
+                .contentShape(Rectangle())
                 .onHover { hover.wrappedValue = $0 }
-                .scaleEffect(hover.wrappedValue && !reduce ? 1.055 : 1)
+                .scaleEffect(hover.wrappedValue && !reduce ? 1.035 : 1)
                 .animation(reduce ? nil : Theme.quick, value: hover.wrappedValue)
                 .gesture(DragGesture(minimumDistance: 3, coordinateSpace: .global)
                     .onChanged { _ in notch.drag(to: NSEvent.mouseLocation, ended: false) }
                     .onEnded { _ in notch.drag(to: NSEvent.mouseLocation, ended: true) }
                     .exclusively(before: TapGesture().onEnded { activate() }))
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(v.visible ? "Cancel voice" : "Show Infinites")
+                .accessibilityLabel(v.active ? "Finish speaking" : "Talk to Infinite")
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction { activate() }
-                .help("Drag to move Infinite")
-            FloatingLabel(title: notch.summary, lines: v.visible ? 3 : 1) {
-                if v.notice != nil {
-                    OrbControl(icon: "xmark", title: "Dismiss", perform: v.dismissNotice)
-                } else if v.visible {
-                    OrbControl(icon: "xmark", title: "Cancel", perform: v.cancel)
-                    if !v.finishing && !v.preparing {
-                        if !session.model.isRunning && !v.text.isEmpty && v.mode != .dictate {
-                            OrbControl(icon: "pencil", title: "Edit before sending", perform: v.edit)
+                .help("Click to talk · Drag to move")
+            if let layout = notch.label {
+                FloatingLabel(title: notch.summary, layout: layout) {
+                    if v.notice != nil {
+                        CompactAction(icon: "xmark", title: "Dismiss", perform: v.dismissNotice)
+                    } else if v.visible {
+                        CompactAction(icon: "xmark", title: "Cancel", perform: v.cancel)
+                        if !v.finishing && !v.preparing {
+                            if !session.model.isRunning && !v.text.isEmpty && v.mode != .dictate {
+                                CompactAction(icon: "pencil", title: "Edit before sending", perform: v.edit)
+                            }
+                            CompactAction(icon: "arrow.up", title: v.mode == .dictate ? "Insert" : "Send now",
+                                          primary: true, perform: v.finish)
                         }
-                        OrbControl(icon: "arrow.up", title: v.mode == .dictate ? "Insert" : "Send", perform: v.finish)
-                    }
-                } else {
-                    if v.armed {
-                        Button { v.setEnabled(false) } label: {
-                            Image(systemName: "mic.fill").font(.system(size: 11)).foregroundStyle(ice)
-                                .frame(width: 17, height: 21).contentShape(Rectangle())
-                        }.accessibilityLabel("Mute Hey Infinite").help("Mute Hey Infinite")
-                    }
-                    if session.model.isRunning {
-                        OrbControl(icon: "stop.fill", title: "Stop task", perform: session.model.stop)
-                    } else {
-                        OrbControl(icon: "waveform", title: "Speak") { v.begin(.speak) }
+                    } else if session.model.isRunning {
+                        CompactAction(icon: "stop.fill", title: "Stop task", perform: session.model.stop)
                     }
                 }
+                .transition(.opacity)
             }
-            .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(width: notch.floatingSize.width, height: notch.floatingSize.height, alignment: .top)
+        .environment(\.colorScheme, .dark)
+        .animation(reduce ? nil : .easeOut(duration: 0.16), value: notch.label != nil)
+        .onChange(of: notch.summary) { notch.position() }
+        .onChange(of: v.finishing) { notch.position() }
+        .onChange(of: session.model.isRunning) { notch.position() }
+        .onChange(of: session.model.phase) {
+            if session.model.phase == .finished { notch.showResult() }
+            else { notch.position() }
         }
     }
 
     private func activate() {
-        if notch.voice.notice != nil { notch.voice.dismissNotice() }
-        else if notch.voice.visible { notch.voice.cancel() }
-        else { notch.expand() }
+        let v = notch.voice
+        if v.notice != nil { v.dismissNotice() }
+        else if v.active { v.finish() }
+        else if group.selected.awaiting || (notch.label != nil && group.selected.model.phase == .finished) {
+            notch.open(group.selected)
+        }
+        else { v.begin(.speak) }
     }
+}
 
+struct NotchView: View {
+    let notch: NotchController
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    private var group: Infinites { notch.workspace }
+    private var tint: Color { group.waiting > 0 ? Theme.warn : ice }
     private var ice: Color { Color(hex: 0xA9C7FF) }
+
+    var body: some View {
+        Group {
+            if !notch.expanded {
+                ShelfTab(count: group.sessions.count, parked: group.parked,
+                         waiting: group.waiting, microphone: notch.voice.enabled || notch.voice.active,
+                         toggle: notch.expand)
+            } else {
+                Group {
+                    if let session = notch.picker { picker(session) }
+                    else { roster }
+                }
+                .background(Color(hex: 0x101117, 0.94))
+                .background(.regularMaterial)
+                .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 22, bottomTrailingRadius: 22))
+                .transition(reduce ? .opacity : .scale(scale: 0.92, anchor: .top).combined(with: .opacity))
+            }
+        }
+        .frame(width: notch.size.width, height: notch.size.height, alignment: .top)
+        .foregroundStyle(Theme.text)
+        .environment(\.colorScheme, .dark)
+        .buttonStyle(.plain)
+        .animation(reduce ? nil : .easeOut(duration: 0.18), value: notch.expanded)
+        .onChange(of: group.sessions.count) { notch.position() }
+    }
 
     private var roster: some View {
         let voice = notch.voice
@@ -276,7 +336,7 @@ struct NotchView: View {
                 Astra().frame(width: 32, height: 20)
                 Text("Infinites").font(.system(size: 16, weight: .medium))
                 Spacer()
-                icon("plus", "New Infinite", notch.create)
+                icon("plus", "New Infinite", notch.create).disabled(voice.visible)
                 icon("gearshape", "Settings") {
                     notch.collapse()
                     group.selected.model.onOpenSettings()
@@ -296,10 +356,10 @@ struct NotchView: View {
                         Image(systemName: "waveform").foregroundStyle(ice)
                         Text("Speak")
                     }.frame(height: 36).contentShape(Rectangle())
-                }.help("Speak a command now")
+                }.disabled(voice.visible).help("Speak a command now")
                 Button { notch.open(group.selected) } label: {
                     Label("Type", systemImage: "keyboard")
-                }.foregroundStyle(Theme.dim).help("Type a command (⌥ Space)")
+                }.disabled(voice.visible).foregroundStyle(Theme.dim).help("Type a command (⌥ Space)")
                 Spacer()
                 Button {
                     if voice.enabled { voice.setEnabled(false) }
@@ -345,6 +405,7 @@ struct NotchView: View {
                     Spacer(minLength: 0)
                 }.contentShape(Rectangle())
             }
+            .disabled(group.selected.model.listening)
             .accessibilityLabel("\(session.label), \(session.activity), \(m.runTask)")
             .accessibilityAddTraits(selected ? .isSelected : [])
             if !shelf.parked.isEmpty {

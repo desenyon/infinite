@@ -36,89 +36,112 @@ extension NSScreen {
     }
 }
 
-/// Translucent lobes refract light around the same infinity path as the composer.
-struct InfiniteOrb: View {
-    var active: Bool
-    var level: Double = 0
-    var still: Double?
-    @Environment(\.accessibilityReduceMotion) private var reduce
+/// Identical measurements for the AppKit frame and SwiftUI label. Long
+/// utterances keep the latest lines visible. Controls never enter the text box.
+struct CompanionLayout {
+    let width: CGFloat
+    let height: CGFloat
+    let textWidth: CGFloat
+    let lines: Int
+    static let font = NSFont.systemFont(ofSize: 13, weight: .medium)
 
-    var body: some View {
-        let moving = active && !reduce && still == nil
-        TimelineView(.animation(minimumInterval: 1 / 60, paused: !moving)) { tick in
-            let phase = still ?? (moving ? (tick.date.timeIntervalSinceReferenceDate / 3.2)
-                .truncatingRemainder(dividingBy: 1) : 0.12)
-            let power = reduce ? 0 : level
-            Canvas { context, size in
-                let center = CGPoint(x: size.width / 2, y: size.height / 2)
-                let radius = size.width * (0.395 + power * 0.04)
-                for layer in 0..<3 {
-                    let f = Double(layer)
-                    var path = Path()
-                    for i in 0...144 {
-                        let a = 2 * Double.pi * Double(i) / 144
-                        let angle = phase * 2 * .pi
-                        let ripple = sin(5 * a + angle + f * 1.24) * (0.061 + power * 0.03)
-                            + cos(3 * a - 2 * angle + f) * 0.044
-                        let r = radius * (1 - 0.05 * f + ripple)
-                        let p = CGPoint(x: center.x + cos(a) * r, y: center.y + sin(a) * r)
-                        if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
-                    }
-                    path.closeSubpath()
-                    let colors = [Color(hex: 0xBBF4FF), Color(hex: 0x53C4FF), Color(hex: 0x1463DA),
-                                  Color(hex: 0x3065EC), Color(hex: 0xA7F2FF)]
-                    let light = CGPoint(x: center.x - radius * 0.28, y: center.y - radius * 0.38)
-                    context.opacity = layer == 0 ? 0.96 : 0.52
-                    context.fill(path, with: .radialGradient(Gradient(colors: colors), center: light,
-                                                              startRadius: 0, endRadius: radius * 1.43))
-                    context.stroke(path, with: .color(.white.opacity(0.50)), lineWidth: 0.65)
-                }
-                context.opacity = 1
-                context.translateBy(x: center.x - 20, y: center.y - 12)
-                context.withCGContext { cg in
-                    cg.setShadow(offset: .zero, blur: 3, color: CGColor(red: 0, green: 0.1, blue: 0.48, alpha: 1))
-                    AstraRibbon.draw(in: cg, size: CGSize(width: 40, height: 24), phase: phase, level: power)
-                }
-            }
-        }
-        .frame(width: 60, height: 60)
-        .accessibilityHidden(true)
+    init(title: String, controls: Int, transcript: Bool, available: CGFloat) {
+        let availableWidth = min(available, transcript ? 376 : 292)
+        let padding = CGFloat(24 + controls * 30)
+        let style: [NSAttributedString.Key: Any] = [.font: Self.font]
+        let natural = ceil((title as NSString).size(withAttributes: style).width)
+        textWidth = min(max(60, natural + 6), max(1, availableWidth - padding))
+        width = textWidth + padding
+        lines = transcript ? 4 : 1
+        let textHeight = (title as NSString).boundingRect(
+            with: CGSize(width: textWidth, height: 1000),
+            options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: style).height
+        height = max(40, min(ceil(textHeight) + 20, CGFloat(lines * 18 + 20)))
     }
 }
 
 struct FloatingLabel<Actions: View>: View {
     let title: String
-    var lines = 1
+    let layout: CompanionLayout
     @ViewBuilder let actions: () -> Actions
 
     var body: some View {
-        HStack(spacing: 6) {
-            Text(title).font(.system(size: 12, weight: .medium))
-                .lineLimit(lines).truncationMode(lines == 1 ? .tail : .head)
-                .multilineTextAlignment(.leading)
-                .padding(.leading, 8)
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        HStack(spacing: 0) {
+            Text(title)
+                .font(Font(CompanionLayout.font))
+                .foregroundStyle(Color(hex: 0xF5F7FD))
+                .lineLimit(layout.lines)
+                .truncationMode(layout.lines == 1 ? .tail : .head)
+                .frame(width: layout.textWidth, alignment: .leading)
+                .padding(.leading, 15)
             actions()
         }
-        .padding(.horizontal, 5).padding(.vertical, 4)
-        .frame(minHeight: 30)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .background(Color(hex: 0x201E38, 0.64), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-            .strokeBorder(.white.opacity(0.24), lineWidth: 0.7))
+        .frame(width: layout.width, height: layout.height, alignment: .leading)
+        .background(Color(hex: 0x14161F, 0.88), in: shape)
+        .background(.ultraThinMaterial, in: shape)
+        .overlay(shape.strokeBorder(.white.opacity(0.16), lineWidth: 0.7))
     }
 }
 
-struct OrbControl: View {
+struct CompactAction: View {
     let icon: String
     let title: String
+    var primary = false
     let perform: () -> Void
+    private let hover = State(initialValue: false)
 
     var body: some View {
         Button(action: perform) {
-            Image(systemName: icon).font(.system(size: 10, weight: .bold))
-                .foregroundStyle(Color(hex: 0x242433))
-                .frame(width: 21, height: 21).background(.white.opacity(0.96), in: Circle())
-                .contentShape(Circle())
-        }.accessibilityLabel(title).help(title)
+            Image(systemName: icon)
+                .font(.system(size: icon == "stop.fill" ? 10 : 13, weight: .medium))
+                .foregroundStyle(primary ? Color(hex: 0x101B38) : .white.opacity(hover.wrappedValue ? 1 : 0.8))
+                .frame(width: 26, height: 26)
+                .background(primary ? Color(hex: 0xB6D8FF) : .white.opacity(hover.wrappedValue ? 0.12 : 0),
+                            in: Circle())
+                .frame(width: 30, height: 32)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).onHover { hover.wrappedValue = $0 }
+        .accessibilityLabel(title).help(title)
+    }
+}
+
+/// A single unobtrusive handle at the edge of the usable display.
+struct ShelfTab: View {
+    let count: Int
+    let parked: Int
+    let waiting: Int
+    let microphone: Bool
+    let toggle: () -> Void
+    private let hover = State(initialValue: false)
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: 7) {
+                Image(systemName: parked > 0 ? "rectangle.stack.fill" : "rectangle.stack")
+                    .foregroundStyle(parked > 0 ? Color(hex: 0xB6D8FF) : .white)
+                Text(parked > 0 ? "\(parked) tucked" : count > 1 ? "\(count) Infinites" : "Windows")
+                    .monospacedDigit().lineLimit(1)
+                if waiting > 0 {
+                    Circle().fill(Theme.warn).frame(width: 6, height: 6)
+                }
+                if microphone {
+                    Image(systemName: "mic.fill").font(.system(size: 10)).foregroundStyle(Color(hex: 0xB6D8FF))
+                }
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold)).foregroundStyle(Theme.dim)
+            }
+            .padding(.bottom, 2)
+            .font(.system(size: 11.5, weight: .medium)).foregroundStyle(.white)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(hover.wrappedValue ? Color(hex: 0x191A20) : .black,
+                        in: UnevenRoundedRectangle(bottomLeadingRadius: 14, bottomTrailingRadius: 14))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover.wrappedValue = $0 }
+        .help("Infinites · Minimize apps or windows and pull them back out")
+        .accessibilityLabel("\(count) Infinites, \(parked) tucked away, \(waiting) waiting. Microphone \(microphone ? "on" : "off")")
     }
 }

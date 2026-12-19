@@ -141,7 +141,7 @@ final class Voice {
         self.defaults = defaults
         self.makeInput = input
         endpoint = Endpoint(rawValue: defaults.string(forKey: "speechEndpoint") ?? "") ?? .automatic
-        recognition = Recognition(rawValue: defaults.string(forKey: "speechRecognition") ?? "") ?? .transcription
+        recognition = Recognition(rawValue: defaults.string(forKey: "speechRecognition") ?? "") ?? .dictation
     }
 
     @ObservationIgnored private var gate = VoiceGate(manual: false)
