@@ -14,4 +14,5 @@ say -v Samantha -o "$work/continuous.aiff" '[[slnc 450]] Hey Infinite, show my s
 say -v Daniel -o "$work/paused.aiff" '[[slnc 450]] Hey Infinite. [[slnc 1200]] Show my sessions. [[slnc 3300]]'
 say -v Samantha -o "$work/ambient.aiff" '[[slnc 400]] I think we should take a break. [[slnc 1800]] Hey Infinite, show my sessions. [[slnc 2000]]'
 say -v Samantha -o "$work/thinking.aiff" '[[slnc 450]] Hey Infinite, find my notes from yesterday. [[slnc 8200]] And summarize the meeting. Send it. [[slnc 3800]]'
+say -v Samantha -o "$work/automatic.aiff" '[[slnc 450]] Hey Infinite, find my notes from yesterday and [[slnc 1900]] summarize the meeting. [[slnc 4400]]'
 swift test -Xswiftc -plugin-path -Xswiftc "$(dirname "$(xcrun --find swift)")/../lib/swift/host/plugins/testing"

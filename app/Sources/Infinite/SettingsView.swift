@@ -71,14 +71,14 @@ struct SettingsView: View {
                 }
                 .padding(.top, 8)
 
-                Group_(title: "Voice", footer: "With Hey Infinite on, this Mac listens continuously for English commands. Anyone nearby can trigger a task. Listening uses no plan tokens. Say “send it” separately or click ↑ to submit to the selected provider. Click the pencil to edit first. Local controls like “stop listening” work immediately.") {
+                Group_(title: "Voice", footer: "With Hey Infinite on, this Mac listens continuously for English commands. Anyone nearby can trigger a task. Listening uses no plan tokens. Automatic sends a request after a natural pause and waits longer for unfinished phrases. Click the pencil to edit first. Local controls like “stop listening” work immediately.") {
                     let voice = Voice.shared
                     Row(title: "Hey Infinite", detail: voice.armed ? "Listening on this Mac" : voice.preparing ? "Starting…" : "Hold ⌥ Space to talk anytime") {
                         Toggle("Hey Infinite", isOn: Binding(get: { voice.enabled }, set: voice.setEnabled))
                             .toggleStyle(.switch).labelsHidden()
                     }
                     RowDivider()
-                    Row(title: "Send requests", detail: "Keep listening across pauses or finish automatically") {
+                    Row(title: "Send requests", detail: "Automatic adapts to speech and pauses") {
                         Picker("Send requests", selection: Binding(get: { voice.endpoint }, set: { voice.endpoint = $0 })) {
                             ForEach(Voice.Endpoint.allCases, id: \.self) { option in Text(option.rawValue).tag(option) }
                         }.labelsHidden().frame(width: 171).disabled(voice.active)

@@ -83,8 +83,27 @@ enum SpokenAction: Equatable {
 final class Voice {
     enum Mode { case wake, hold, dictate, speak, edit }
     enum Endpoint: String, CaseIterable {
-        case explicit = "Until I send"
+        case automatic = "Automatic"
         case pause = "After 4 seconds"
+        case explicit = "Until I send"
+
+        /// The recognizer can mark a segment final in the middle of a
+        /// sentence. Give connecting words and fillers extra thinking time.
+        func quietTime(for transcript: String, final: Bool) -> Duration? {
+            let words = transcript.lowercased().split { !$0.isLetter && !$0.isNumber }
+            guard let last = words.last, self != .explicit else { return nil }
+            if self == .pause { return .seconds(4) }
+            switch last {
+            case "and", "then", "or", "but", "with", "the", "a", "an", "from", "on",
+                 "for", "of", "at", "if", "to", "into", "about", "uh", "um", "also", "so":
+                return .seconds(4.5)
+            default:
+                if transcript.last == "," || transcript.last == "…" { return .seconds(3.5) }
+                if !final { return .seconds(3) }
+                // A longer request is more likely to have another clause.
+                return .milliseconds((3...5).contains(words.count) ? 1650 : 2450)
+            }
+        }
     }
     enum Recognition: String, CaseIterable {
         case transcription = "Long-form speech"
@@ -121,7 +140,7 @@ final class Voice {
     init(defaults: UserDefaults = .standard, input: @escaping @MainActor () -> VoiceInput = { SpeechInput() }) {
         self.defaults = defaults
         self.makeInput = input
-        endpoint = Endpoint(rawValue: defaults.string(forKey: "speechEndpoint") ?? "") ?? .explicit
+        endpoint = Endpoint(rawValue: defaults.string(forKey: "speechEndpoint") ?? "") ?? .automatic
         recognition = Recognition(rawValue: defaults.string(forKey: "speechRecognition") ?? "") ?? .transcription
     }
 
@@ -131,6 +150,7 @@ final class Voice {
     @ObservationIgnored private var editing = false
     @ObservationIgnored private var deadline: Task<Void, Never>?
     @ObservationIgnored private var silence: Task<Void, Never>?
+    @ObservationIgnored private var noiseFloor = 0.0
     @ObservationIgnored private var dismissal: Task<Void, Never>?
     @ObservationIgnored private var lastSound = ContinuousClock.now
 
@@ -161,7 +181,10 @@ final class Voice {
         input.level = { [weak self, weak input] level in
             guard let self, let input, self.source === input, self.active, !self.finishing else { return }
             self.level = self.level * 0.6 + level * 0.4
-            if level > 0.38 { self.lastSound = .now }
+            // Follow a steady room hum slowly, drops in level quickly.
+            let rate = level < self.noiseFloor ? 0.2 : 0.008
+            self.noiseFloor += (level - self.noiseFloor) * rate
+            if level > max(0.26, min(0.72, self.noiseFloor + 0.14)) { self.lastSound = .now }
         }
         input.ended = { [weak self, weak input] error in
             guard let self, let input, self.source === input else { return }
@@ -170,7 +193,7 @@ final class Voice {
         onChange()
         Task { [weak self] in
             do {
-                try await input.start(background: mode == .wake)
+                try await input.start(background: mode == .wake, preferDictation: self?.recognition == .dictation)
                 guard let self, self.source === input else { return }
                 self.preparing = false
                 if mode == .wake && !self.active {
@@ -191,6 +214,14 @@ final class Voice {
         active = true
         armed = false
         lastSound = .now
+        noiseFloor = 0
+        if mode == .wake {
+            deadline = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(18))
+                guard !Task.isCancelled, let self, self.text.isEmpty, !self.finishing else { return }
+                self.cancel()
+            }
+        }
         failures = 0
         onCapture(true)
         onChange()
@@ -228,15 +259,16 @@ final class Voice {
             default: finish(); return // exact local controls
             }
         }
-        guard endpoint == .pause else { return }
+        guard let quiet = endpoint.quietTime(for: text, final: final) else { return }
         silence = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(400))
+            // Leave time for a subsequent segment even if the decoder lagged.
+            try? await Task.sleep(for: .milliseconds(final ? 360 : 650))
             guard !Task.isCancelled, let self else { return }
-            while self.lastSound.duration(to: .now) < .seconds(4) {
-                try? await Task.sleep(for: .milliseconds(120))
-                if Task.isCancelled { return }
+            while !Task.isCancelled {
+                let remaining = quiet - self.lastSound.duration(to: .now)
+                if remaining <= .zero { self.finish(); return }
+                try? await Task.sleep(for: remaining)
             }
-            self.finish()
         }
     }
 

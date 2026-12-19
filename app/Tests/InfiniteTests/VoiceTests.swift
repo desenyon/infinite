@@ -35,7 +35,7 @@ import Testing
     var level: (Double) -> Void = { _ in }
     var ended: (Error?) -> Void = { _ in }
     var cancelled = false
-    func start(background: Bool) async throws {}
+    func start(background: Bool, preferDictation: Bool) async throws {}
     func finish() {}
     func cancel() { cancelled = true }
 }
@@ -141,7 +141,8 @@ func localAudioReplay() async throws {
     }
     #expect(Voice.removingSendPhrase("Draft the email but do not send it.") == nil)
     #expect(Voice.removingSendPhrase("Find the file. Send it.") == "Find the file")
-    #expect(voice.endpoint == .explicit)
+    #expect(voice.endpoint == .automatic)
+    voice.endpoint = .explicit
     voice.begin(.speak)
     for _ in 0..<100 where !voice.active { await Task.yield() }
     input.segment("Review the pool request.", true)
@@ -161,4 +162,36 @@ func localAudioReplay() async throws {
     input.segment("Find my meetings", true)
     input.segment("Cancel.", true)
     #expect(!voice.active && requests.count == 1)
+}
+
+@Test func automaticQuietTime() {
+    let automatic = Voice.Endpoint.automatic
+    #expect(automatic.quietTime(for: "", final: true) == nil)
+    #expect(automatic.quietTime(for: "show my notes and…", final: true) == .milliseconds(4500))
+    #expect(automatic.quietTime(for: "read my notes", final: true) == .milliseconds(1650))
+    #expect(automatic.quietTime(for: "read my notes", final: false) == .seconds(3))
+    #expect(Voice.Endpoint.explicit.quietTime(for: "read my notes", final: true) == nil)
+}
+
+@MainActor @Test func automaticInterruptions() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let input = SampleInput()
+    let voice = Voice(defaults: defaults) { input }
+    var commands = [String]()
+    voice.onCommand = { _, text in commands.append(text) }
+    voice.begin(.speak)
+    for _ in 0..<100 where !voice.active { await Task.yield() }
+    input.segment("Find my notes", true)
+    try await Task.sleep(for: .seconds(1))
+    input.level(0.8)
+    try await Task.sleep(for: .milliseconds(850))
+    #expect(!voice.finishing)
+    input.segment("from yesterday", true)
+    for _ in 0..<40 where !voice.finishing { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(voice.finishing && commands.isEmpty)
+    input.ended(nil)
+    input.ended(nil)
+    #expect(commands == ["Find my notes from yesterday"])
 }

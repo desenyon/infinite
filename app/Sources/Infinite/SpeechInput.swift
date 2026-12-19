@@ -20,7 +20,7 @@ enum SpeechFailure: LocalizedError {
     var segment: (String, Bool) -> Void { get set }
     var level: (Double) -> Void { get set }
     var ended: (Error?) -> Void { get set }
-    func start(background: Bool) async throws
+    func start(background: Bool, preferDictation: Bool) async throws
     func finish()
     func cancel()
 }
@@ -39,8 +39,8 @@ final class SpeechInput: VoiceInput {
     private var endInput: () -> Void = {}
     private var abort: () -> Void = {}
 
-    func start(background: Bool) async throws {
-        if #available(macOS 26, *), let speech = await LocalSpeech.installed(preferDictation: Voice.shared.recognition == .dictation) {
+    func start(background: Bool, preferDictation: Bool) async throws {
+        if #available(macOS 26, *), let speech = await LocalSpeech.installed(preferDictation: preferDictation) {
             guard !cancelled else { return }
             guard let format = await speech.outputFormat else { throw SpeechFailure.assets }
             try await speech.analyzer.prepareToAnalyze(in: format)

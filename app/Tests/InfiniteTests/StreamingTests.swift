@@ -18,9 +18,9 @@ import Testing
     let (stream, pipe) = AsyncStream<AnalyzerInput>.makeStream()
     init(file: AVAudioFile) { self.file = file }
 
-    func start(background: Bool) async throws {
+    func start(background: Bool, preferDictation: Bool) async throws {
         guard started == nil else { return }
-        let speech = try #require(await LocalSpeech.installed())
+        let speech = try #require(await LocalSpeech.installed(preferDictation: preferDictation))
         let format = try #require(await speech.outputFormat)
         try await speech.analyzer.prepareToAnalyze(in: format)
         let converter = try SpeechConverter(from: file.processingFormat, to: format)
@@ -68,9 +68,12 @@ func clockedSpeech() async throws {
     let suite = UUID().uuidString
     let prefs = try #require(UserDefaults(suiteName: suite))
     defer { prefs.removePersistentDomain(forName: suite) }
-    for name in ["continuous", "paused", "ambient", "thinking"] {
-        let input = FileInput(file: try AVAudioFile(forReading: folder.appendingPathComponent(name + ".aiff")))
+    for name in ["continuous", "paused", "ambient", "automatic", "quick", "thinking"] {
+        let file = name == "quick" ? "automatic" : name
+        let input = FileInput(file: try AVAudioFile(forReading: folder.appendingPathComponent(file + ".aiff")))
         let voice = Voice(defaults: prefs) { input }
+        voice.recognition = name == "quick" ? .dictation : .transcription
+        voice.endpoint = name == "thinking" ? .explicit : .automatic
         defer { voice.shutdown() }
         var wake: Duration?
         var commands = [SpokenAction]()
@@ -84,13 +87,19 @@ func clockedSpeech() async throws {
         print("Clocked", name, "wake", String(describing: wake), "command", commands,
               "endpoint", String(describing: input.started?.duration(to: input.stopped ?? .now)))
         #expect(wake != nil)
-        if name == "thinking" {
+        if name == "thinking" || file == "automatic" {
             guard case .request(let task) = commands.first else {
                 Issue.record("Expected a complete, single request")
                 continue
             }
             let words = task.lowercased().split { !$0.isLetter }.joined(separator: " ")
-            #expect(words == "find my notes from yesterday and summarize the meeting")
+            // Test the turn boundary independently of word recognition.
+            // Preserve the raw output above for word-error review.
+            #expect(words.hasPrefix("find my notes from yesterday"))
+            #expect(words.hasSuffix("summarize the meeting"))
+            if name != "automatic" {
+                #expect(words == "find my notes from yesterday and summarize the meeting")
+            }
             #expect(commands.count == 1)
         } else { #expect(commands == [.sessions]) }
     }
