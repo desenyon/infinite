@@ -138,6 +138,7 @@ final class Drafts {
 
 struct SettingsView: View {
     @AppStorage("handsOffNavigation") private var handsOffNavigation = false
+    @AppStorage("parallelVoice") private var parallelVoice = false
     @AppStorage("keepPanel") private var keepPanel = false
     @AppStorage("allowCode") private var allowCode = false
     @AppStorage("allowPointer") private var allowPointer = false
@@ -164,7 +165,7 @@ struct SettingsView: View {
             HStack(spacing: 0) {
                 if sidebar {
                     SettingsRail(model: model, drafts: drafts, voice: voice, closeRail: { hideSidebar = true },
-                                 short: bounds.size.height < 625) { tabs(horizontal: false) }
+                                 short: bounds.size.height < 650) { tabs(horizontal: false) }
                     Rectangle().fill(Theme.hair).frame(width: 1)
                 }
                 VStack(alignment: .leading, spacing: 0) {
@@ -408,6 +409,11 @@ struct SettingsView: View {
 
     @ViewBuilder private var agentOptions: some View {
         SettingsGroup(title: "Behavior") {
+            Row(title: "Parallel voice requests", detail: "Start a new Infinite for independent searches and launches when busy") {
+                Toggle("Parallel voice requests", isOn: $parallelVoice).labelsHidden()
+                    .help("Up to three running tasks. New tasks have their own context and can use your plan.")
+            }
+            RowDivider()
             Row(title: "Keep panel open", detail: "Show the composer while working") {
                 Toggle("Keep panel open", isOn: $keepPanel).labelsHidden()
             }
@@ -450,18 +456,10 @@ struct SettingsView: View {
             Row(title: "Working folder", detail: (model.workdir as NSString).abbreviatingWithTildeInPath) {
                 Button("Choose…") { chooseFolder() }.buttonStyle(GlassButtonStyle()).disabled(model.isRunning)
             }
-            RowDivider()
-            Row(title: "Shortcut", detail: nil) {
-                HStack(spacing: 6) {
-                    Keycap(text: "⌥ Space")
-                    Text("tap to open · hold to talk").font(.system(size: 11.5)).foregroundStyle(Theme.faint)
-                }
-            }
         }
 
         Text(hostURL?.path.replacingOccurrences(of: NSHomeDirectory(), with: "~") ?? "backend not found")
             .font(Theme.mono(10.5)).foregroundStyle(Theme.ghost).lineLimit(1).truncationMode(.middle)
-            .padding(.bottom, 20)
     }
 
     private func chooseFolder() {

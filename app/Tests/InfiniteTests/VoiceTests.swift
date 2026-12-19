@@ -392,3 +392,22 @@ func localAudioReplay() async throws {
         #expect(!voice.active)
     }
 }
+
+@MainActor @Test func independentRequestCanSpanTwoSegments() async throws {
+    let suite = UUID().uuidString
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let input = SampleInput()
+    let voice = Voice(defaults: prefs) { input }
+    defer { voice.shutdown() }
+    var output = [SpokenAction]()
+    voice.onCommand = { _, text in output.append(SpokenAction(text)) }
+    voice.begin(.speak)
+    for _ in 0..<100 where !voice.active { await Task.yield() }
+    input.segment("In a new Infinite,", true)
+    #expect(voice.active && !voice.finishing)
+    input.segment("open Chrome", true)
+    voice.finish()
+    input.ended(nil)
+    #expect(output == [.separate("open Chrome")])
+}

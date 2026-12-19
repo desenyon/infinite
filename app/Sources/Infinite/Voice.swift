@@ -90,9 +90,26 @@ struct VoiceGate {
 }
 
 enum SpokenAction: Equatable {
-    case cancel, mute, stop, sessions, create, select(Int), compress, restore, type, settings, request(String)
+    case cancel, mute, stop, sessions, create, select(Int), compress, restore, type, settings
+    case request(String), separate(String)
+
+    private static let separatePrefix = try! NSRegularExpression(
+        pattern: #"(?i)^\s*(?:please[,\s]+)?(?:in a new (?:infinite|session)|(?:start|open) a new (?:infinite|session)[,.\s]+and)[,.\s]+"#
+    )
 
     init(_ text: String) {
+        if let match = Self.separatePrefix.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+           let prefix = Range(match.range, in: text) {
+            let command = String(text[prefix.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            // Never reinterpret an approval, cancellation or other local control
+            // as a task. Preserve the case and punctuation of actual requests.
+            if command.isEmpty { self = .create }
+            else if case .request = Self(plain: command) { self = .separate(command) }
+            else { self = .cancel }
+        } else { self.init(plain: text) }
+    }
+
+    private init(plain text: String) {
         var words = text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
         if words.first == "please" { words.removeFirst() }
         if words.last == "please" { words.removeLast() }
@@ -126,7 +143,8 @@ enum SpokenAction: Equatable {
              "yes", "approve", "allow", "confirm", "no": self = .cancel
         case "mute", "stop listening", "turn off hey infinite": self = .mute
         case "stop", "stop task", "stop working": self = .stop
-        case "new infinite", "start a new infinite", "new session": self = .create
+        case "new infinite", "start a new infinite", "new session", "start a new session",
+             "in a new infinite", "in a new session": self = .create
         case "type", "open keyboard": self = .type
         case "settings", "open settings": self = .settings
         default:
@@ -181,7 +199,7 @@ final class Voice {
                     return Self.navigationQuiet
                 }
                 // Give explicit navigation a shorter tail after a search
-                // topic. The destination and full query still require review.
+                // topic. Only the final transcript reaches the navigation gate.
                 if let news = words.firstIndex(of: "news"), news >= 1,
                    words[..<news].contains("open"), words.count >= news + 4,
                    ["about", "on"].contains(words[news + 1]) {
@@ -373,7 +391,9 @@ final class Voice {
             switch SpokenAction(text) {
             case .cancel: cancel(); return
             case .mute: setEnabled(false); return
-            case .request:
+            case .create where text.lowercased().contains("a new "):
+                break // The rest of the task can arrive in a separate segment.
+            case .request, .separate:
                 if Self.removingSendPhrase(text) != nil { finish(); return }
             default: finish(); return // exact local controls
             }

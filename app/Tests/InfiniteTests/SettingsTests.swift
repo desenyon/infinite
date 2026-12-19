@@ -111,6 +111,7 @@ func settingsRenderAllPages() async throws {
     let store = try #require(UserDefaults(suiteName: suite))
     defer { store.removePersistentDomain(forName: suite) }
     store.set(true, forKey: "handsOffNavigation")
+    store.set(true, forKey: "parallelVoice")
     let voice = Voice(defaults: store) { SettingsInput() }
     defer { voice.shutdown() }
     voice.setEnabled(true)

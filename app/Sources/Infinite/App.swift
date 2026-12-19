@@ -390,8 +390,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             let action = SpokenAction(text)
             self.perform(action)
-            if case .request = action { return }
-            VoiceTiming.mark(.local)
+            switch action {
+            case .request, .separate: break
+            default: VoiceTiming.mark(.local)
+            }
         }
     }
 
@@ -400,8 +402,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         else if !model.isRunning { voice.begin(.dictate) }
     }
 
-    /// Opening a second session always needs an explicit click. Keep the
-    /// original voice policy and never reinterpret speech as a typed command.
+    /// Keep the original voice policy and never reinterpret speech as typed
+    /// input. Cancel the pending launch if the user switches sessions.
     private func startSeparateTask(_ text: String) {
         guard !voice.active, voiceOwner == nil else { return }
         let session = makeSession()
@@ -445,9 +447,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             else { notch.expand() }
         case .type: open(active)
         case .settings: settings.show()
+        case .separate(let task):
+            startSeparateTask(task)
         case .request(let task):
             guard !model.isRunning else {
                 VoiceTiming.mark(.busy)
+                if workspace.canRunInParallel(task, enabled: UserDefaults.standard.bool(forKey: "parallelVoice")) {
+                    startSeparateTask(task)
+                    return
+                }
                 voice.offerSeparateTask(task) { [weak self] in
                     self?.startSeparateTask(task)
                 }

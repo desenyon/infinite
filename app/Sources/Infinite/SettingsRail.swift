@@ -124,6 +124,7 @@ struct SettingsRail<Tabs: View>: View {
                     Spacer()
                     Text("⌥ Space").font(Theme.mono(11.5, .medium))
                 }.foregroundStyle(Theme.dim).padding(.horizontal, 9).padding(.bottom, 19)
+                    .help("Tap ⌥ Space to type or hold it to talk")
             }
         }
         .padding(.horizontal, 13)

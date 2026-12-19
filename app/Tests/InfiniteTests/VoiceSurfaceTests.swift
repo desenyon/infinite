@@ -88,3 +88,32 @@ import Testing
                                 reason: "foreground")]
     #expect(model.voiceReview?.title == "Open Google News in your default browser?\n“live music”")
 }
+
+@Test func independentSpokenTaskKeepsCaseAndRejectsControls() {
+    #expect(SpokenAction("In a new Infinite, find README.md") == .separate("find README.md"))
+    #expect(SpokenAction("Start a new session and open Chrome.") == .separate("open Chrome."))
+    #expect(SpokenAction("In a new Infinite, yes") == .cancel)
+    #expect(SpokenAction("In a new Infinite approve") == .cancel)
+    #expect(SpokenAction("In a new Infinite stop listening") == .cancel)
+    #expect(SpokenAction("Find files in a new Infinite") == .request("Find files in a new Infinite"))
+}
+
+@MainActor @Test func parallelVoiceAvoidsDuplicateAndContextBoundRequests() {
+    let group = Infinites()
+    let first = group.selected
+    #expect(!group.canRunInParallel("Open Chrome", enabled: true))
+    first.model.runTask = "List files"
+    first.model.phase = .running
+    #expect(!group.canRunInParallel("Open Chrome", enabled: false))
+    #expect(group.canRunInParallel("open Chrome and find my LinkedIn", enabled: true))
+    for text in ["Please list files!", "open it", "open object two", "find the next page", "yes", "send the report"] {
+        #expect(!group.canRunInParallel(text, enabled: true))
+    }
+    let second = group.add()
+    second.model.phase = .running
+    second.model.runTask = "Find my report"
+    #expect(!group.canRunInParallel("Find my report", enabled: true))
+    #expect(group.canRunInParallel("Launch Notes", enabled: true))
+    group.add().model.phase = .running
+    #expect(!group.canRunInParallel("Launch Notes", enabled: true))
+}

@@ -93,6 +93,25 @@ final class Infinites {
         }
     }
 
+    /// Only split a self-contained request. Don't send an answer to a
+    /// pending question, or a reference to an existing object, to a new host.
+    func canRunInParallel(_ task: String, enabled: Bool) -> Bool {
+        guard enabled, selected.model.isRunning, selected.shelf.available, running < 3 else { return false }
+        let words = task.lowercased().split { !$0.isLetter && !$0.isNumber }
+        let command = words.drop(while: { $0 == "please" })
+        guard command.count >= 2, let first = command.first,
+              ["open", "launch", "list", "find", "search"].contains(first),
+              command.dropFirst().allSatisfy({ !["it", "them", "this", "that", "these", "those", "there",
+                                                   "same", "previous", "again", "instead", "object", "one",
+                                                   "first", "second", "last", "next", "other"].contains($0) })
+        else { return false }
+        return !sessions.contains { session in
+            guard session.model.isRunning else { return false }
+            let current = session.model.runTask.lowercased().split { !$0.isLetter && !$0.isNumber }
+            return current.drop(while: { $0 == "please" }).elementsEqual(command)
+        }
+    }
+
     func add() -> InfiniteSession {
         sequence += 1
         let next = InfiniteSession(number: sequence)
