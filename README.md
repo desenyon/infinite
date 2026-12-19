@@ -15,7 +15,7 @@ uv sync --locked --managed-python --python 3.13 --extra macos --extra web
 .venv/bin/infinite run -p native --follow 'list files .'
 ~~~
 
-Pick a returned file handle and type `object @1 lines`, substituting that handle. A handle belongs to one session. A changed file requires another listing. To make a new copy without replacing an existing file, use `copy README.md to ./readme-copy.md`. Large directories currently return the first 50 visible regular files.
+Pick a returned file handle and type `object @1 lines`, substituting that handle. A handle belongs to one session. A changed file requires another listing. To make a new copy without replacing an existing file, use `copy README.md to ./readme-copy.md`. Directories return up to 50 visible regular files per page. Ask for “the next page of files” to continue.
 
 ~~~sh
 .venv/bin/python -m playwright install chromium
@@ -30,12 +30,23 @@ Chromium is optional and installed separately. The local build bundles Python an
 
 One Infinite app owns the microphone and notch. Click the infinity in the notch to speak. Click the window stack to open sessions and tucked windows. The stack count shows tucked items when present, otherwise it shows the number of sessions when several are open. The loop and transcript appear during a request. Drag the active loop to adjust its position. Build with a macOS 26 or newer SDK. Select **Hey Infinite** in the session list, turn on **Hey Infinite** under Voice, and grant Infinite microphone access. Hands-free requires macOS 26+ with installed English speech assets. The microphone symbol indicates active listening. Select **Mute** or say “Hey Infinite, stop listening” to turn it off. Background recognition runs on this Mac, uses energy and consumes no model quota. Anyone nearby can trigger the wake phrase.
 
-- Say “Hey Infinite, show my sessions”, “new Infinite”, “switch to Infinite two”, “pull out”, “open settings”, “stop task” or “cancel”. Repeat the wake phrase for each command. These controls run locally.
+- Say “Hey Infinite, show me my sessions”, “new Infinite”, “switch to Infinite two”, “compress my windows”, “pull out”, “open settings”, “stop task” or “cancel”. Repeat the wake phrase for each command. These controls run locally. Compress opens the picker so you can choose windows before anything moves.
+- Try “Hey Infinite, open Chrome and find my LinkedIn.” Infinite opens the LinkedIn self-profile shortcut in a new regular Chrome tab after review or with hands-off navigation enabled. Infinite checks where that tab landed. This shortcut uses no model or pointer. macOS may request Automation access to Google Chrome. You may need to sign in to LinkedIn yourself.
+- A spoken task shows a short question or answer in the floating label. Click ↗ for details. When busy, **+** starts the new request in a separate Infinite. Say “Hey Infinite, in a new Infinite, open Chrome” to start one directly. Dismiss or wait 15 seconds to discard the offer. Voice never approves an action.
 - **Speak** takes one command without enabling hands-free. Hold ⌥ Space to send on release. Tap it to type and press ⌘ R for recent tasks. The mic inside the keyboard panel dictates a draft for review. Older supported Macs need on-device dictation and Speech Recognition permission for manual speech.
 - After “Hey Infinite” or **Speak**, just speak and pause. **Automatic** waits for quiet and a stable transcript, with longer pauses for unfinished phrases. Click the pencil to edit, × to discard, or ↑ to finish early. The Voice settings also offer **After 4 seconds** and **Until I send**. Exact local controls can run immediately. The selected provider can use its quota on submission.
-- **Quick dictation** is the default. Try **Long-form speech** for conversational requests. Infinite uses the other local recognizer if your preferred assets are unavailable. Voice requests use Confirm mode, disable pointer and code, and omit automatic window sharing. Check the waiting row to review a change. Switching between spoken submissions and keyboard tasks starts a fresh conversation context. Typed drafts stay intact.
+- **Quick dictation** is the default. Try **Long-form speech** for conversational requests. Infinite uses the other local recognizer if your preferred assets are unavailable. Voice requests use Confirm mode with a separate setting for direct navigation. They disable pointer and code and omit automatic window sharing. Check the waiting row to review a change. Switching between spoken submissions and keyboard tasks starts a fresh conversation context. Typed drafts stay intact.
 
 [Watch the floating animation](Developer/Previews/Astra.mp4) · [100 upgrades](Developer/100-UPGRADES.md) · [Plan](Developer/PLAN.md) · [Decisions](Developer/ARCHITECTURE.md) · [Verification](Developer/STATUS.md) · [Changelog](Developer/CHANGELOG.md)
+
+## Settings
+
+Say “Hey Infinite, open settings”. Press ⌘1–4 for Voice, Accounts, Models and Agent. Use ⌘N to create an Infinite. The sidebar can collapse. Narrow windows move these controls into a top strip.
+
+- **Voice → Mic check** displays local speech and input levels for up to 20 seconds. It suspends wake detection and never submits a command. Click again to stop. Wake detection resumes if enabled.
+- **Voice → Hands-off navigation** skips the in-app prompt for a directly requested supported app launch, Chrome self-profile, single news or web search, or supported initial HTTPS read. Try “Open some news about electric cars”. Visible searches pass the terms to Google in your default browser. Success means macOS accepted the handoff. It does not verify that results loaded. Typed Confirm keeps its prompt. Policy rules and macOS permissions still apply.
+- **Agent → Parallel voice requests** can start a separate Infinite for independent launch, list and search commands while the current one is working. Automatic starts stop at three running tasks. Repeated requests and references such as “open it” keep the explicit option. A separate session has its own context and can use your plan.
+- **Voice → App location** reveals the running copy in Finder. Development builds are ad hoc signed. After an update macOS may ask for access again.
 
 ## Display and window controls
 
@@ -43,7 +54,7 @@ The notch meets the physical top of the screen. On a MacBook with a camera cutou
 
 The composer collapses when a task starts. To keep it visible, turn on **Settings → Agent → Keep panel open**. Progress and review requests update the floating label locally, with no model polling or routing calls.
 
-Click the minimize icon in a row, choose the items and confirm. **Apps** hides all windows of selected apps. **Windows** minimizes individual supported windows and requires Accessibility. Use **Pull out** to restore the group and return desktop control to that Infinite. Normal quit attempts restoration. After a crash, reopen hidden apps or minimized windows from the Dock.
+Click the minimize icon in a row, choose the items and confirm. **Apps** hides all windows of selected apps. **Windows** identifies each supported window’s display and minimizes only the windows you select. This requires Accessibility. Stage Manager can leave an unhidden app in its strip. If Infinite detects that, **Show** brings the app forward on request. Use **Pull out** to restore the group and return desktop control to that Infinite. Normal quit attempts restoration. After a crash, reopen hidden apps or minimized windows from the Dock.
 
 Only the selected, unparked session can start desktop-dependent commands. File operations, model requests and isolated headless browser work can continue in the background. Desktop commands wait locally. Already running actions can finish. This does not create a separate desktop or guarantee every app will keep running when hidden. The cursor remains off by default.
 
@@ -60,6 +71,8 @@ To install an update, quit Infinite and run `bash app/build.sh --install`. Each 
 | `find notes ideas` | `object @1 read` or `object @1 rename "Ideas 2027"` | Current note identity, version and title |
 | `find reminders groceries` | `object @1 complete` | Completion flag read back |
 | `events 2027-01-01` | `object @1 move 2027-01-08` | Local start and duration read back |
+
+Try “Find the file named invoice-2525.csv” for an exact lookup, or “Show me the next page of files” after listing. Ask “Which of the listed files is largest?” or “Total size of the listed files”. Counts, sizes and rankings refer to the observed page, not the entire folder. A changed file or directory can require a fresh listing. Supported metadata requests use no model calls.
 
 The Apple Events adapters are experimental. Use a test account and disposable data for acceptance. They may request Automation access. Event moves are limited to personal timed events without attendees or recurrence. App changes need interactive approval. Timeouts or partial updates require inspection. There is no transaction across applications.
 
@@ -107,7 +120,7 @@ Start with `objects`, passing `kind` and an optional `query`. Use `object` with 
 ## Control boundaries
 
 - Native operations use file APIs or fixed Apple Events programs. Browser tasks use strict locators and an isolated headless context by default. Live browser attachment via `INFINITE_CDP` changes that isolation.
-- **Pointer access defaults to off.** Enable Reviewed pointer fallback in Settings or use `infinite run --allow-pointer` in an interactive terminal. Only a fresh, complete `ax find "Label"` miss on the front window can lead immediately to `screen fallback "Label"`. Infinite checks native controls, menus and scripting support, requests approval for local OCR, requires one exact visible label and checks the Accessibility element at that point. One separately reviewed left click must still match the app, process, window, text, position and visibility. A changed target, intervening command or timeout invalidates permission. MCP and replay cannot approve clicks.
+- **Pointer access defaults to off.** Enable **Agent → Pointer as a last resort** in Settings or use `infinite run --allow-pointer` in an interactive terminal. Only a fresh, complete `ax find "Label"` miss on the front window can lead immediately to `screen fallback "Label"`. Infinite checks native controls, menus and scripting support, requests approval for local OCR, requires one exact visible label and checks the Accessibility element at that point. One separately reviewed left click must still match the app, process, window, text, position and visibility. A changed target, intervening command or timeout invalidates permission. MCP and replay cannot approve clicks.
 - Agents do not have general screenshots or full-screen OCR. Direct human diagnostics such as `infinite observe screen` can capture screen contents. Avoid sensitive screens.
 - Shell, terminals, AppleScript, JXA, Shortcut execution and browser JavaScript are off for agents by default. Enable Allow code execution, `--allow-code` or MCP `INFINITE_ALLOW_CODE=1` only for trusted tasks. Direct `infinite exec` and the fixed demo retain code access. Arbitrary code runs with user privileges and can bypass desktop controls. These controls do not provide OS isolation. Use Confirm for unfamiliar work.
 - Use `~/.infinite/policy.toml` or `INFINITE_POLICY` for rules. CLI traces default to `./.infinite`, Mac traces to `~/.infinite`. Traces can contain commands, task text and result previews. Manage them as private data. Stop cancels pending work at safe points. Already committed effects remain.
