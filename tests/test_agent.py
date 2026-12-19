@@ -254,3 +254,20 @@ def test_openai_prewarm_local_vs_hosted():
     mk("http://localhost:11434/v1").prewarm("S")
     mk("https://api.openai.com/v1").prewarm("S")
     assert seen == [("POST", "/v1/chat/completions"), ("GET", "/v1/models")]
+
+
+def test_seed_explicit_read_before_inference(tmp_path):
+    from infinite.policy import Policy
+    from infinite.tools.fs import initial_read
+
+    (tmp_path / "team log.txt").write_text("owner Amara")
+    agent, prov, reg = make(tmp_path, ["done Amara"])
+    task = 'Read "team log.txt" and return the owner.'
+    result = agent.run(task)
+    assert result.steps == 1 and "owner Amara" in prov.calls[0][1][-1].text
+    reg.ctx.policy = Policy.from_dict({"commands": {"deny": ["read"]}})
+    assert agent.run(task).status != "done" and len(prov.calls) == 1
+    (tmp_path / "other.txt").symlink_to(tmp_path / "team log.txt")
+    for text in ["Read other.txt and return the owner", "Read ../team.txt and return the owner",
+                 'Read "team log.txt" and wait until I confirm', "Read .env and return key"]:
+        assert initial_read(text, reg.ctx) is None

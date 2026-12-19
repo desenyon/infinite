@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -16,6 +18,24 @@ IGNORE = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache",
 
 def _path(ctx: Context, p: str) -> str:
     return os.path.normpath(os.path.join(ctx.cwd, os.path.expanduser(p)))
+
+
+def initial_read(task: str, ctx: Context) -> Action | None:
+    """Seed a model turn only for explicit reads of one small, local document."""
+    match = re.fullmatch(r'read ("[\w .+-]+"|[\w+-][\w.+-]*) and (?:return|summarize|extract|write|identify|list|tell|calculate) .+', task, re.I)
+    if not match:
+        return None
+    name = match[1].strip('"')
+    if name.startswith(".") or os.path.splitext(name)[1].lower() not in {
+            ".txt", ".md", ".csv", ".tsv", ".json", ".log"}:
+        return None
+    path = _path(ctx, name)
+    try:
+        if os.path.islink(path) or not os.path.isfile(path) or os.path.getsize(path) > 32768:
+            return None
+    except OSError:
+        return None
+    return Action("read", [name], shlex.quote(name), raw=shlex.join(["read", name]))
 
 
 def _read(a: Action, ctx: Context) -> Result:

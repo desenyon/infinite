@@ -126,6 +126,17 @@ class Agent:
         return True, done, ""
 
     # -------------------------------------------------------------- one model call
+    def _execute(self, a: dsl.Action, index: int, ledger: Ledger) -> tuple[Result, Block]:
+        self.emit("action", {"index": index, "command": a.raw})
+        r: Result = self.registry.execute(a)
+        sent = tokens.count(r.text)
+        ledger.observation(r.raw_tokens or sent, sent)
+        ledger.result(index, a.raw, r.ok, sent, r.raw_tokens or sent, r.text, verified=r.verified)
+        self.emit("result", {"index": index, "command": a.raw, "ok": r.ok, "text": r.text,
+                             "raw_tokens": r.raw_tokens, "tokens": sent,
+                             "images": len(r.images), "verified": r.verified})
+        return r, Block(index, a.raw, r.text, r.ok, r.images, r.stale_key)
+
     def _step(self, system: str, history: History, commands: set[str], ledger: Ledger,
               trajectory: list[str]) -> StepOutcome:
         msgs = history.render()
@@ -172,15 +183,8 @@ class Agent:
                     if provider.name != "chatgpt":
                         abort.set()
                     return
-                self.emit("action", {"index": ran, "command": a.raw})
-                r: Result = self.registry.execute(a)
-                sent = tokens.count(r.text)
-                ledger.observation(r.raw_tokens or sent, sent)
-                ledger.result(ran, a.raw, r.ok, sent, r.raw_tokens or sent, r.text, verified=r.verified)
-                blocks.append(Block(ran, a.raw, r.text, r.ok, r.images, r.stale_key))
-                self.emit("result", {"index": ran, "command": a.raw, "ok": r.ok, "text": r.text,
-                                     "raw_tokens": r.raw_tokens, "tokens": sent,
-                                     "images": len(r.images), "verified": r.verified})
+                r, block = self._execute(a, ran, ledger)
+                blocks.append(block)
                 if r.ok and r.replay:
                     trajectory.append(r.replay)
                 if r.denied:
@@ -307,6 +311,8 @@ class Agent:
         commands = self.registry.commands()
         status, answer = "max_steps", ""
         stalls = 0
+        from .tools.fs import initial_read
+        seed = initial_read(task, self.registry.ctx) if route not in {"demo", "native"} else None
         try:
             for n in range(1, self.max_steps + 1):
                 if self.cancel.is_set():
@@ -318,6 +324,19 @@ class Agent:
                     status, answer = "limit", why
                     break
                 self.emit("step", {"n": n, "context": ctx_est, "budget": self.budget})
+                if n == 1 and seed:
+                    result, block = self._execute(seed, 0, ledger)
+                    if not result.ok:
+                        status, answer = ("denied" if result.denied else "error"), result.text
+                        break
+                    history.add_assistant(seed.raw)
+                    history.add_results([block])
+                    ctx_est = history.estimate()
+                    why = self.limits.hit(ledger, self.provider, tokens.count(system) + ctx_est + 64,
+                                          self.max_output, self.cache_ttl)
+                    if why or self.cancel.is_set():
+                        status, answer = ("limit", why) if why else ("interrupted", "stopped by user")
+                        break
                 out = self._step(system, history, commands, ledger, trajectory)
                 ledger.step(out.comp.usage, out.latency, [a.raw for a in out.actions], ctx_est,
                             first_token=out.first_token, stop=out.comp.stop, tail=out.tail)
