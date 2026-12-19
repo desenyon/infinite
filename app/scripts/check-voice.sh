@@ -13,6 +13,7 @@ say -v Samantha -o "$INFINITE_AUDIO/ignore.aiff" '[[slnc 450]] Show my sessions.
 say -v Daniel -o "$INFINITE_AUDIO/ignore-b.aiff" '[[slnc 450]] Infinite possibilities. [[slnc 950]]'
 say -v Karen -o "$INFINITE_AUDIO/ignore-c.aiff" '[[slnc 450]] They said hey Infinite, open the notch. [[slnc 950]]'
 say -v Samantha -o "$work/continuous.aiff" '[[slnc 450]] Hey Infinite, show my sessions. [[slnc 3300]]'
+say -v Samantha -o "$work/natural.aiff" '[[slnc 450]] Hey Infinite, show me my sessions. [[slnc 3300]]'
 say -v Daniel -o "$work/paused.aiff" '[[slnc 450]] Hey Infinite. [[slnc 1200]] Show my sessions. [[slnc 3300]]'
 say -v Samantha -o "$work/ambient.aiff" '[[slnc 400]] I think we should take a break. [[slnc 1800]] Hey Infinite, show my sessions. [[slnc 2000]]'
 say -v Samantha -o "$work/thinking.aiff" '[[slnc 450]] Hey Infinite, find my notes from yesterday. [[slnc 8200]] And summarize the meeting. Send it. [[slnc 3800]]'

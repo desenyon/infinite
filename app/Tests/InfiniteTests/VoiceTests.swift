@@ -31,6 +31,23 @@ import Testing
     #expect(SpokenAction("stop at noon") == .request("stop at noon"))
 }
 
+@Test func naturalNotchControlsMatchWholeUtterances() {
+    for words in ["show me my sessions", "Please show me all my sessions.",
+                  "Can you show me my Infinites?", "Could you open the notch, please?",
+                  "List my sessions", "Open my sessions", "Show me the notch"] {
+        #expect(SpokenAction(words) == .sessions)
+    }
+    #expect(SpokenAction("Can you compress my windows?") == .compress)
+    #expect(SpokenAction("Hey, pull out") == .request("Hey, pull out"))
+    #expect(SpokenAction("Please bring back my windows") == .restore)
+    #expect(SpokenAction("please") == .cancel)
+    for words in ["Show me my sessions in Chrome", "show my sessions and read a file",
+                  "Could you please show me the cost?", "Can you", "show me",
+                  "Show me my training sessions", "Show me my sessions from last week"] {
+        #expect(SpokenAction(words) == .request(words))
+    }
+}
+
 @MainActor private final class SampleInput: VoiceInput {
     var segment: (String, Bool) -> Void = { _, _ in }
     var level: (Double) -> Void = { _ in }

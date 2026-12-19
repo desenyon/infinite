@@ -68,11 +68,11 @@ func clockedSpeech() async throws {
     let suite = UUID().uuidString
     let prefs = try #require(UserDefaults(suiteName: suite))
     defer { prefs.removePersistentDomain(forName: suite) }
-    for name in ["continuous", "paused", "ambient", "automatic", "quick", "thinking"] {
+    for name in ["continuous", "natural", "paused", "ambient", "automatic", "quick", "thinking"] {
         let file = name == "quick" ? "automatic" : name
         let input = FileInput(file: try AVAudioFile(forReading: folder.appendingPathComponent(file + ".aiff")))
         let voice = Voice(defaults: prefs) { input }
-        voice.recognition = name == "quick" ? .dictation : .transcription
+        voice.recognition = name == "quick" || name == "natural" ? .dictation : .transcription
         voice.endpoint = name == "thinking" ? .explicit : .automatic
         defer { voice.shutdown() }
         var wake: Duration?

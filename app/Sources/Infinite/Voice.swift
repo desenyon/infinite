@@ -66,21 +66,43 @@ struct VoiceGate {
 }
 
 enum SpokenAction: Equatable {
-    case cancel, mute, stop, sessions, create, select(Int), restore, type, settings, request(String)
+    case cancel, mute, stop, sessions, create, select(Int), compress, restore, type, settings, request(String)
 
     init(_ text: String) {
         var words = text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
         if words.first == "please" { words.removeFirst() }
         if words.last == "please" { words.removeLast() }
+        // Match the entire instruction. "Show me my sessions in Chrome"
+        // is an agent task. A polite local request costs no provider turn.
+        var local = words[...]
+        if local.prefix(2) == ["can", "you"] || local.prefix(2) == ["could", "you"] {
+            local = local.dropFirst(2)
+            if local.first == "please" { local = local.dropFirst() }
+        }
+        if local.prefix(2) == ["show", "me"] { local.remove(at: local.startIndex + 1) }
+        switch local.joined(separator: " ") {
+        case "show sessions", "show my sessions", "show all sessions", "show all my sessions",
+             "show infinites", "show my infinites", "show all infinites", "show all my infinites",
+             "list sessions", "list my sessions", "open sessions", "open my sessions",
+             "open notch", "open the notch", "show notch", "show the notch":
+            self = .sessions
+            return
+        case "compress windows", "compress my windows", "minimize windows", "minimize my windows",
+             "tuck away windows", "tuck away my windows", "tuck my windows away":
+            self = .compress
+            return
+        case "pull out", "restore windows", "restore my windows", "pull out my windows",
+             "pull my windows out", "bring my windows back", "bring back my windows":
+            self = .restore
+            return
+        default: break
+        }
         switch words.joined(separator: " ") {
         case "", "cancel", "cancel that", "forget it", "never mind", "nevermind",
              "yes", "approve", "allow", "confirm", "no": self = .cancel
         case "mute", "stop listening", "turn off hey infinite": self = .mute
         case "stop", "stop task", "stop working": self = .stop
-        case "show sessions", "show my sessions", "show infinites", "show my infinites",
-             "open notch", "open the notch", "show the notch": self = .sessions
         case "new infinite", "start a new infinite", "new session": self = .create
-        case "pull out", "restore windows", "restore my windows", "pull out my windows": self = .restore
         case "type", "open keyboard": self = .type
         case "settings", "open settings": self = .settings
         default:

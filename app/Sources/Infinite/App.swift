@@ -396,6 +396,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             workspace.select(session)
             notch.expand()
+        case .compress:
+            notch.expand()
+            if active.shelf.available && !model.needsUser {
+                notch.pick(active, windows: AXIsProcessTrusted())
+            }
         case .restore:
             if !active.shelf.parked.isEmpty && !active.shelf.busy { active.shelf.change() }
             else { notch.expand() }
