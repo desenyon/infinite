@@ -75,6 +75,7 @@ struct SettingsView: View {
 
             Section {
                 PermissionRow(title: "Accessibility", detail: "Read and operate apps as text", granted: model.axTrusted) {
+                    model.axBannerDismissed = false
                     Permissions.requestAccessibility()
                 }
                 PermissionRow(title: "Screen Recording", detail: "OCR fallback for canvases and games (optional)", granted: model.screenTrusted) {

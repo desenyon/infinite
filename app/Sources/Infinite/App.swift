@@ -54,13 +54,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         track()
 
+        // Start the agent now with the PATH from last launch; the login shell (~0.4 s) is read in
+        // parallel and pushed to the running host, so nothing waits on it.
+        if let path = UserDefaults.standard.string(forKey: "shellPATH") { shellEnv["PATH"] = path }
+        startHost()
+        handleLaunchArguments()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let env = ShellEnvironment.load()
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, !env.isEmpty else { return }
                 self.shellEnv = env
-                self.startHost()
-                self.handleLaunchArguments()
+                if let path = env["PATH"] { UserDefaults.standard.set(path, forKey: "shellPATH") }
+                self.host.send(["type": "env", "vars": env])
             }
         }
         let args = CommandLine.arguments
@@ -322,11 +327,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         if args.contains("--settings") { settings.show() }
-        if args.contains("--overlay-test") {
+        if let i = args.firstIndex(of: "--overlay-test") {
+            // Optional "x,y,w,h,label" in global top-left points, e.g. an AX frame; default: screen center.
             let f = NSScreen.main?.visibleFrame ?? .zero
             let h = NSScreen.screens.first?.frame.height ?? 0
-            model.apply(["type": "target", "kind": "ax", "verb": "press", "label": "Overlay check",
-                         "x": f.midX - 90, "y": h - f.midY - 18, "w": 180, "h": 36])
+            var t: JSON = ["type": "target", "kind": "ax", "verb": "press", "label": "Overlay check",
+                           "x": f.midX - 90, "y": h - f.midY - 18, "w": 180, "h": 36]
+            if i + 1 < args.count {
+                let p = args[i + 1].split(separator: ",", maxSplits: 4).map(String.init)
+                if p.count >= 4, let x = Double(p[0]), let y = Double(p[1]), let w = Double(p[2]), let hh = Double(p[3]) {
+                    t["x"] = x; t["y"] = y; t["w"] = w; t["h"] = hh
+                    if p.count == 5 { t["label"] = p[4] }
+                }
+            }
+            let hold = args.contains("--hold")
+            func fire() {
+                model.apply(t)
+                if hold { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { fire() } }
+            }
+            fire()
         }
     }
 

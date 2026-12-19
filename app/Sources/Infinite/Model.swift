@@ -112,7 +112,11 @@ final class AppModel {
     var screenTrusted = CGPreflightScreenCaptureAccess()
 
     // composer
-    var draft = ""
+    var draft = "" {
+        didSet { if oldValue.isEmpty && !draft.isEmpty { prepare() } }
+    }
+    /// The app the user was in when they summoned the panel (the panel never activates, so it stays frontmost).
+    @ObservationIgnored var contextPID: Int32 = 0
     var listening = false
     var micLevel: Double = 0
     var provider: String = UserDefaults.standard.string(forKey: "provider") ?? "" {
@@ -151,6 +155,11 @@ final class AppModel {
     var error: String?
     var recent: [RunSummary] = []
     var expanded: Set<String> = []
+    var contextApp = ""
+    var contextTokens = 0
+    var contextDetail = false
+    var firstActionAt: Date?
+    var warmMs: Int?
 
     // view signals
     var scrollTick = 0
@@ -172,6 +181,11 @@ final class AppModel {
     var hasRun: Bool { !runTask.isEmpty || !steps.isEmpty }
     var needsUser: Bool { question != nil || !approvals.isEmpty }
     var permissionsOK: Bool { axTrusted }
+    /// "Later" on the Accessibility banner: stop asking until the user opens Settings.
+    var axBannerDismissed = UserDefaults.standard.bool(forKey: "axBannerDismissed") {
+        didSet { UserDefaults.standard.set(axBannerDismissed, forKey: "axBannerDismissed") }
+    }
+    var showsAXBanner: Bool { !axTrusted && !axBannerDismissed }
     var currentStep: Int { steps.last(where: { !$0.replay })?.id ?? 0 }
     var kept: Int { max(0, keptRaw - keptSent) }
     var keptShare: Double { keptRaw > 0 ? Double(kept) / Double(keptRaw) : 0 }
@@ -195,6 +209,12 @@ final class AppModel {
         if line.hasPrefix("#") || needsUser { return "" }
         if let last = steps.last?.actions.last, last.title == line { return "" }  // already running
         return line
+    }
+
+    /// Enter → first command running: the number streaming + prewarm + glance exist to shrink.
+    var firstAction: TimeInterval? {
+        guard let s = startedAt, let f = firstActionAt else { return nil }
+        return f.timeIntervalSince(s)
     }
 
     var elapsed: TimeInterval {
@@ -223,14 +243,28 @@ final class AppModel {
         runTask = task.isEmpty ? "Demo: investigate last night's incident logs" : task
         phase = .running
         startedAt = Date()
+        var msg = message("start")
+        msg["task"] = task
         draft = ""
-        var msg: JSON = ["type": "start", "task": task, "provider": pid, "mode": mode,
-                         "cwd": workdir, "cache_ttl": "5m"]
+        send(msg)
+        onRunStart()
+    }
+
+    private func message(_ type: String) -> JSON {
+        let pid = selectedProvider?.id ?? "demo"
+        var msg: JSON = ["type": type, "provider": pid, "mode": mode, "cwd": workdir, "cache_ttl": "5m"]
+        if contextPID > 0 && pid != "demo" { msg["context_pid"] = Int(contextPID) }
         if pid == "demo", let pace = demoPace { msg["pace"] = pace }
         if pid != "demo", let key = Keychain.get(pid) { msg["api_key"] = key }
         if let m = UserDefaults.standard.string(forKey: "model.\(pid)"), !m.isEmpty { msg["model"] = m }
-        send(msg)
-        onRunStart()
+        return msg
+    }
+
+    /// First keystroke (or voice): build the run, read the frontmost app and warm the model now,
+    /// so Enter goes straight to the first token.
+    func prepare() {
+        guard !isRunning, hostState == .ready, selectedProvider?.ready == true else { return }
+        send(message("prepare"))
     }
 
     func stop() { if isRunning { send(["type": "stop"]) } }
@@ -270,6 +304,7 @@ final class AppModel {
         reply = ""; status = ""; answer = ""; totals = Usage(); cost = nil; keptRaw = 0; keptSent = 0
         savedMacro = ""; replayed = false; startedAt = nil; finishedAt = nil; currentAction = ""
         target = nil; error = nil; expanded = []
+        contextApp = ""; contextTokens = 0; contextDetail = false; firstActionAt = nil
     }
 
     private func bump() { scrollTick &+= 1 }
@@ -299,7 +334,14 @@ final class AppModel {
         case "delta":
             streaming += m.str("text")
             if streaming.count > 600 { streaming = String(streaming.suffix(400)) }
+        case "context":
+            contextApp = m.str("app"); contextTokens = m.int("tokens"); contextDetail = m.bool("detail")
+        case "prewarmed":
+            if m.bool("ok") { warmMs = m.int("ms") }
+        case "permissions":
+            refreshPermissions()
         case "action":
+            if firstActionAt == nil { firstActionAt = Date() }
             if steps.isEmpty { steps.append(StepRow(id: 1)) }
             let i = steps.count - 1
             let idx = m.int("index")

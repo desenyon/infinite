@@ -23,8 +23,6 @@ enum Theme {
     static let card = Color.white.opacity(0.045)
     static let cardHi = Color.white.opacity(0.075)
 
-    static let spectrum = [accent, cached, write, accent]
-    static let gradient = LinearGradient(colors: [accent, cached], startPoint: .topLeading, endPoint: .bottomTrailing)
 
     static func mono(_ size: CGFloat = 12, _ weight: Font.Weight = .regular) -> Font {
         .system(size: size, weight: weight, design: .monospaced)
@@ -79,32 +77,53 @@ enum Fmt {
     }
 }
 
-/// The breathing spectrum orb: idle it rests, running it turns, listening it follows the voice.
-struct Orb: View {
+/// The signature mark: a lemniscate. Idle it is a quiet outline; working, a bright segment runs the
+/// loop; listening, the line swells with the voice. One stroke, no blur, no gradient soup.
+struct Glyph: View {
     var active: Bool
     var size: CGFloat = 26
     var level: Double = 0
-    var tint: [Color] = Theme.spectrum
+    var color: Color = Theme.accent
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1 / 60, paused: !active)) { tl in
             let t = tl.date.timeIntervalSinceReferenceDate
-            let angle = Angle(degrees: active ? (t * 140).truncatingRemainder(dividingBy: 360) : 210)
-            let pulse = active ? 1 + 0.05 * sin(t * 3.4) + min(level, 1) * 0.28 : 1
-            let fill = AngularGradient(colors: tint, center: .center, angle: angle)
-            ZStack {
-                Circle().fill(fill).blur(radius: size * 0.22).opacity(active ? 0.95 : 0.5).scaleEffect(pulse * 1.08)
-                Circle().fill(fill).scaleEffect(pulse * 0.74)
-                Circle()
-                    .fill(RadialGradient(colors: [.white.opacity(0.9), .white.opacity(0)], center: UnitPoint(x: 0.34, y: 0.28),
-                                         startRadius: 0, endRadius: size * 0.42))
-                    .scaleEffect(pulse * 0.74)
-                    .opacity(0.55)
-                    .blendMode(.plusLighter)
+            Canvas { ctx, sz in
+                let loop = Self.loop(in: CGRect(origin: .zero, size: sz).insetBy(dx: 1.5, dy: sz.height * 0.22))
+                let w = max(1.6, sz.width * 0.075) * (1 + min(level, 1) * 0.9)
+                ctx.stroke(loop, with: .color(active ? color.opacity(0.28) : Theme.dim.opacity(0.9)),
+                           style: StrokeStyle(lineWidth: w, lineCap: .round, lineJoin: .round))
+                guard active else { return }
+                let head = (t * 0.55).truncatingRemainder(dividingBy: 1)
+                let len = 0.32
+                for (a, b) in Self.segments(head, len) {
+                    ctx.stroke(loop.trimmedPath(from: a, to: b), with: .color(color),
+                               style: StrokeStyle(lineWidth: w, lineCap: .round, lineJoin: .round))
+                }
             }
-            .frame(width: size, height: size)
         }
         .frame(width: size, height: size)
+        .accessibilityLabel(active ? "Working" : "Infinite")
+    }
+
+    /// Trim ranges for a segment that may wrap past the end of the closed path.
+    static func segments(_ head: Double, _ len: Double) -> [(Double, Double)] {
+        let a = head - len
+        return a >= 0 ? [(a, head)] : [(0, head), (1 + a, 1)]
+    }
+
+    static func loop(in r: CGRect) -> Path {
+        var p = Path()
+        let n = 96
+        for i in 0...n {
+            let th = Double(i) / Double(n) * 2 * .pi
+            let d = 1 + sin(th) * sin(th)
+            let x = r.midX + r.width / 2 * cos(th) / d
+            let y = r.midY + r.height * 1.35 * sin(th) * cos(th) / d
+            i == 0 ? p.move(to: CGPoint(x: x, y: y)) : p.addLine(to: CGPoint(x: x, y: y))
+        }
+        p.closeSubpath()
+        return p
     }
 }
 

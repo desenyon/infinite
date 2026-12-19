@@ -85,6 +85,10 @@ final class PanelController: NSObject, NSWindowDelegate {
     /// and the user's app keeps focus, so the agent's keystrokes land where they belong.
     func show(key: Bool) {
         model.refreshPermissions()
+        if !panel.isVisible, let front = NSWorkspace.shared.frontmostApplication,
+           front.bundleIdentifier != Bundle.main.bundleIdentifier {
+            model.contextPID = front.processIdentifier
+        }
         if !panel.isVisible {
             topY = nil
             panel.setFrame(frame(height: lastHeight, on: activeScreen()), display: false)
@@ -241,7 +245,7 @@ struct HUDView: View {
 
     var body: some View {
         HStack(spacing: 11) {
-            Orb(active: model.isRunning, size: 22, tint: tint)
+            Glyph(active: model.isRunning, size: 22, color: tint)
             VStack(alignment: .leading, spacing: 0) {
                 Text(headline).font(.system(size: 11, weight: .semibold)).foregroundStyle(headColor)
                 Text(detail).font(Theme.mono(11)).foregroundStyle(Theme.dim).lineLimit(1).truncationMode(.middle)
@@ -275,10 +279,10 @@ struct HUDView: View {
         .animation(Theme.spring, value: model.totals)
     }
 
-    private var tint: [Color] {
-        if model.needsUser { return [Theme.warn, Theme.output, Theme.err, Theme.warn] }
-        if model.phase == .finished { return model.status == "done" ? [Theme.ok, Theme.cached, Theme.ok] : [Theme.err, Theme.warn, Theme.err] }
-        return Theme.spectrum
+    private var tint: Color {
+        if model.needsUser { return Theme.warn }
+        if model.phase == .finished { return model.status == "done" ? Theme.ok : Theme.dim }
+        return Theme.accent
     }
 
     private var headline: String {
@@ -315,6 +319,7 @@ final class OverlayController {
     init(model: AppModel) {
         self.model = model
         rebuild()
+        track()
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.rebuild() }
@@ -341,8 +346,27 @@ final class OverlayController {
             host.sizingOptions = []
             w.contentView = host
             w.setFrame(screen.frame, display: false)
-            w.orderFrontRegardless()
             return w
+        }
+        sync()
+    }
+
+    /// Full-screen windows are only on screen while there is something to mark: idle, the window
+    /// server composites nothing for us.
+    private func track() {
+        withObservationTracking { _ = model.target } onChange: { [weak self] in
+            DispatchQueue.main.async { self?.sync(); self?.track() }
+        }
+    }
+
+    private func sync() {
+        if model.target != nil {
+            windows.forEach { $0.orderFrontRegardless() }
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                guard let self, self.model.target == nil else { return }
+                self.windows.forEach { $0.orderOut(nil) }
+            }
         }
     }
 }
@@ -375,10 +399,9 @@ private struct TargetMark: View {
         let shape = RoundedRectangle(cornerRadius: target.kind == "point" ? 22 : min(10, r.height / 2), style: .continuous)
         ZStack(alignment: .topLeading) {
             shape
-                .fill(Theme.accent.opacity(0.10))
-                .overlay(shape.stroke(AngularGradient(colors: Theme.spectrum, center: .center), lineWidth: 2.2))
-                .shadow(color: Theme.accent.opacity(0.85), radius: 12)
-                .shadow(color: Theme.cached.opacity(0.5), radius: 26)
+                .fill(Theme.accent.opacity(0.08))
+                .overlay(shape.stroke(Theme.accent, lineWidth: 2))
+                .shadow(color: Theme.accent.opacity(0.6), radius: 10)
                 .frame(width: r.width, height: r.height)
                 .phaseAnimator([0.0, 1.0]) { v, p in
                     v.scaleEffect(1 + 0.06 * (1 - p)).opacity(0.55 + 0.45 * p)
@@ -390,9 +413,9 @@ private struct TargetMark: View {
                 Text(target.label.isEmpty ? target.verb : "\(target.verb) · \(target.label)").lineLimit(1)
             }
             .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(.white)
+            .foregroundStyle(Color.black.opacity(0.85))
             .padding(.horizontal, 8).padding(.vertical, 4)
-            .background(Capsule().fill(LinearGradient(colors: [Theme.accent, Theme.write], startPoint: .leading, endPoint: .trailing)))
+            .background(Capsule().fill(Theme.accent))
             .shadow(color: .black.opacity(0.35), radius: 6, y: 2)
             .fixedSize()
             .offset(x: r.minX, y: r.minY > 30 ? r.minY - 28 : r.maxY + 6)

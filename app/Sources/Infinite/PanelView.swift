@@ -44,7 +44,7 @@ struct PanelView: View {
     }
 
     private var showsBody: Bool {
-        model.hasRun || !model.recent.isEmpty || !model.permissionsOK || model.error != nil
+        model.hasRun || !model.recent.isEmpty || model.showsAXBanner || model.error != nil
             || model.hostState != .ready
     }
 }
@@ -57,7 +57,8 @@ private struct InputBar: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            Orb(active: model.isRunning || model.listening, size: 28, level: model.micLevel)
+            Glyph(active: model.isRunning || model.listening, size: 26, level: model.micLevel,
+                  color: model.listening ? Theme.err : model.needsUser ? Theme.warn : Theme.accent)
             ZStack(alignment: .leading) {
                 if model.draft.isEmpty {
                     Text(placeholder)
@@ -100,7 +101,7 @@ private struct InputBar: View {
         switch model.hostState {
         case .starting: return "Starting the agent…"
         case .failed: return "Agent unavailable — see below"
-        case .ready: return "Ask Infinite to do anything on your Mac…"
+        case .ready: return "Type a task — or hold ⌥Space and say it"
         }
     }
 }
@@ -185,9 +186,10 @@ private struct Banners: View {
                 Button("Settings") { model.onOpenSettings() }.buttonStyle(GlassButtonStyle(tint: Theme.err))
             }
         }
-        if model.hostState == .ready && !model.permissionsOK {
+        if model.hostState == .ready && model.showsAXBanner {
             Banner(icon: "hand.raised", color: Theme.warn, title: "Allow Accessibility to work in apps",
                    detail: "Infinite reads apps as compact text through the accessibility tree — no screenshots, no cursor takeover.") {
+                Button("Later") { model.axBannerDismissed = true }.buttonStyle(GlassButtonStyle(tint: Theme.dim))
                 Button("Allow…") { Permissions.requestAccessibility() }.buttonStyle(GlassButtonStyle(tint: Theme.warn, prominent: true))
             }
         }
@@ -231,7 +233,7 @@ private struct IdleView: View {
     let model: AppModel
 
     private let ideas: [(String, String)] = [
-        ("sparkles", "Try the demo — no API key"),
+        ("play.fill", "Run the demo (no key)"),
         ("folder", "Tidy my Desktop"),
         ("doc.text.magnifyingglass", "Largest files in Downloads"),
     ]
@@ -241,7 +243,7 @@ private struct IdleView: View {
             HStack(spacing: 8) {
                 ForEach(ideas, id: \.1) { icon, text in
                     Button {
-                        if text.hasPrefix("Try the demo") {
+                        if text.hasPrefix("Run the demo") {
                             model.provider = "demo"; model.draft = ""; model.submit()
                         } else {
                             model.draft = text; model.focusTick += 1
@@ -252,7 +254,7 @@ private struct IdleView: View {
                             Text(text).lineLimit(1)
                         }
                     }
-                    .buttonStyle(GlassButtonStyle(tint: icon == "sparkles" ? Theme.accent : Theme.dim))
+                    .buttonStyle(GlassButtonStyle(tint: icon == "play.fill" ? Theme.accent : Theme.dim))
                 }
             }
             if !model.recent.isEmpty {
@@ -321,6 +323,15 @@ private struct RunView: View {
                     .lineLimit(2)
                 Spacer(minLength: 8)
                 RunStatus(model: model)
+            }
+            if !model.contextApp.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "eye").font(.system(size: 9.5, weight: .semibold))
+                    Text(model.contextDetail ? "Read \(model.contextApp) up front · \(Fmt.tok(model.contextTokens)) tok · no look step"
+                                             : "Knows you're in \(model.contextApp) · \(model.contextTokens) tok")
+                }
+                .font(.system(size: 11)).foregroundStyle(Theme.faint)
+                .help("Sent with the task, so the first model call can act right away instead of spending a round trip observing")
             }
             ForEach(model.steps) { step in
                 StepView(step: step, model: model)
@@ -599,7 +610,10 @@ private struct FinalCard: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 14) {
-                Stat(value: Fmt.secs(model.elapsed), label: "time")
+                if let fa = model.firstAction {
+                    Stat(value: fa < 1 ? "\(Int(fa * 1000)) ms" : Fmt.secs(fa), label: "to first action", color: Theme.accent)
+                }
+                Stat(value: Fmt.secs(model.elapsed), label: "total")
                 Stat(value: "\(model.steps.filter { !$0.replay }.count)", label: model.steps.filter { !$0.replay }.count == 1 ? "model call" : "model calls")
                 Stat(value: Fmt.tok(model.totals.prompt), label: "prompt")
                 Stat(value: Fmt.pct(model.totals.cachedShare), label: "cached", color: Theme.cached)
