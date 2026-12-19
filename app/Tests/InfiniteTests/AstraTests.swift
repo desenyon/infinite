@@ -108,3 +108,24 @@ func ribbonRenderBudget() throws {
     samples.sort()
     print("Ribbon CPU ms, median", samples[150], "p95", samples[284])
 }
+
+@MainActor @Test func displayLayout() {
+    let synthetic = [
+        CGRect(x: -1200, y: -180, width: 1080, height: 1890),
+        CGRect(x: 3550, y: 110, width: 1440, height: 888),
+        CGRect(x: -320, y: 1000, width: 320, height: 360)
+    ]
+    for area in synthetic + NSScreen.screens.map(\.companionArea) {
+        for scale: CGFloat in [1, 2] {
+            for size in [NotchController.tabSize, CGSize(width: 396, height: 430), CGSize(width: 396, height: 378)] {
+                let f = DisplayLayout.shelf(in: area, requested: size, scale: scale)
+                #expect(area.contains(f))
+                #expect(abs(f.midX - area.midX) <= 0.5 / scale)
+                #expect(f.maxY == area.maxY)
+                let w = DisplayLayout.window(in: area, requested: CGSize(width: 620, height: 700),
+                                             center: f.minX - 400, top: f.minY - 500)
+                #expect(area.insetBy(dx: 12, dy: 12).contains(w))
+            }
+        }
+    }
+}

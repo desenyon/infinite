@@ -60,13 +60,11 @@ private class FakeWindow {
     #expect(group.waiting == 1 && group.running == 2)
     #expect(group.selected === b && !b.canClose && a.model.approvals.isEmpty)
     if let output = ProcessInfo.processInfo.environment["INFINITE_RENDER_NOTCH"] {
-        let notch = NotchController(workspace: group, open: { _ in }, create: {})
+        let notch = NotchController(workspace: group, present: false, open: { _ in }, create: {})
         notch.expand()
-        let view = NSHostingView(rootView: NotchView(notch: notch).frame(width: notch.size.width, height: notch.size.height))
-        view.frame = CGRect(x: 0, y: 0, width: notch.size.width, height: notch.size.height)
-        view.layoutSubtreeIfNeeded()
-        let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-        view.cacheDisplay(in: view.bounds, to: rep)
+        let renderer = ImageRenderer(content: NotchView(notch: notch))
+        renderer.scale = 2
+        let rep = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
         let data = try #require(rep.representation(using: .png, properties: [:]))
         try data.write(to: URL(fileURLWithPath: output))
         notch.collapse()
@@ -135,7 +133,7 @@ func threeRealHosts() async throws {
     let a = group.selected
     let b = group.add()
     let windows = [FakeWindow(), FakeWindow(), FakeWindow()]
-    let controller = NotchController(workspace: group, open: { _ in }, create: {})
+    let controller = NotchController(workspace: group, present: false, open: { _ in }, create: {})
     controller.expand()
     #expect(controller.expanded && controller.size.height == 238)
     controller.picker = a
@@ -154,4 +152,28 @@ func threeRealHosts() async throws {
     #expect(group.parked == 0 && windows.allSatisfy { $0.moves == [true, false] })
     group.close(a)
     #expect(group.sessions.count == 1 && group.selected === b)
+}
+
+@MainActor @Test func monitorHandoff() {
+    _ = NSApplication.shared
+    let group = Infinites()
+    let notch = NotchController(workspace: group, present: false, open: { _ in }, create: {})
+    for display in NSScreen.screens {
+        let previous = notch.target
+        notch.followDisplay(display, dragging: true)
+        notch.followDisplay(display, dragging: false)
+        #expect(notch.target == previous)
+        notch.followDisplay(display, dragging: false)
+        #expect(display.companionArea.contains(notch.target))
+        #expect(notch.target.maxY == display.companionArea.maxY)
+        #expect(abs(notch.target.midX - display.companionArea.midX) <= 0.5)
+    }
+    notch.expand()
+    let expanded = notch.target
+    for display in NSScreen.screens {
+        notch.followDisplay(display, dragging: false)
+        notch.followDisplay(display, dragging: false)
+        #expect(notch.target == expanded)
+    }
+    notch.collapse()
 }

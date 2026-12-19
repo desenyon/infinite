@@ -18,8 +18,15 @@ final class NotchController {
     @ObservationIgnored private let panel = HUDPanel()
     @ObservationIgnored private let floating = HUDPanel()
     @ObservationIgnored private var outside: Any?
+    @ObservationIgnored private var displayTimer: Timer?
+    @ObservationIgnored private var displayID: Int?
+    @ObservationIgnored private var candidate: Int?
+    @ObservationIgnored private var lastArea: CGRect = .zero
 
-    init(workspace: Infinites, open: @escaping (InfiniteSession) -> Void, create: @escaping () -> Void) {
+    private let present: Bool
+
+    init(workspace: Infinites, present: Bool = true, open: @escaping (InfiniteSession) -> Void, create: @escaping () -> Void) {
+        self.present = present
         self.workspace = workspace
         self.open = open
         self.create = create
@@ -36,12 +43,55 @@ final class NotchController {
         floating.hidesOnDeactivate = false
         floating.isMovable = false
         floating.animationBehavior = .none
-        position()
+        guard present else { position(); return }
+        refreshDisplays()
         panel.orderFrontRegardless()
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.position() }
+            MainActor.assumeIsolated { self?.refreshDisplays() }
         }
+    }
+
+    private func refreshDisplays() {
+        displayTimer?.invalidate()
+        displayTimer = nil
+        candidate = nil
+        if !NSScreen.screens.contains(where: { $0.companionID == displayID }) {
+            displayID = NSScreen.workingDisplay?.companionID
+        }
+        position()
+        guard NSScreen.screens.count > 1 else { return }
+        // A low frequency location sample avoids a global event tap. Two
+        // samples on one screen reject transits across intermediate displays.
+        let timer = Timer(timeInterval: 0.35, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else { timer.invalidate(); return }
+                self.followDisplay()
+            }
+        }
+        timer.tolerance = 0.08
+        RunLoop.main.add(timer, forMode: .common)
+        displayTimer = timer
+    }
+
+    func followDisplay(_ screen: NSScreen? = NSScreen.workingDisplay, dragging: Bool = NSEvent.pressedMouseButtons != 0) {
+        if let current = panel.screen, current.companionArea != lastArea { position() }
+        guard !expanded, !voice.visible, !dragging,
+              let screen, screen.companionID != displayID else {
+            candidate = nil
+            return
+        }
+        if candidate == screen.companionID {
+            displayID = candidate
+            candidate = nil
+            position()
+        } else { candidate = screen.companionID }
+    }
+
+    func summon() {
+        displayID = NSScreen.workingDisplay?.companionID
+        candidate = nil
+        position()
     }
 
     private static let placementKey = "companionPosition"
@@ -49,7 +99,7 @@ final class NotchController {
         guard let data = UserDefaults.standard.data(forKey: NotchController.placementKey) else { return nil }
         return try? JSONDecoder().decode(CompanionPlacement.self, from: data)
     }()
-    private var target = NSRect.zero
+    private(set) var target = NSRect.zero
     private(set) var size = NotchController.tabSize
 
     var summary: String {
@@ -73,7 +123,7 @@ final class NotchController {
         return workspace.sessions.count == 1 ? "Infinite" : current.label
     }
 
-    static let tabSize = CGSize(width: 148, height: 25)
+    static let tabSize = CGSize(width: 176, height: 32)
     private(set) var floatingSize = CGSize(width: 82, height: 46)
     private(set) var label: CompanionLayout?
     @ObservationIgnored private var resultTimer: Task<Void, Never>?
@@ -92,9 +142,12 @@ final class NotchController {
         }
     }
 
-    private var desiredSize: CGSize {
+    private func desiredSize(in area: CGRect) -> CGSize {
         if !expanded { return Self.tabSize }
-        return CGSize(width: 396, height: picker == nil ? 110 + 64 * min(5, workspace.sessions.count) : 378)
+        let width = min(456, max(408, (area.width * 0.29).rounded()))
+        let visibleRows = min(6, max(2, Int((area.height * 0.5 - 110) / 64)))
+        let height = picker == nil ? 110 + 64 * min(visibleRows, workspace.sessions.count) : 378
+        return CGSize(width: width, height: CGFloat(height))
     }
 
     private var showLabel: Bool {
@@ -109,34 +162,39 @@ final class NotchController {
     }
 
     func position() {
-        guard let screen = NSScreen.screens.first(where: { $0.companionID == placement?.display })
-                ?? NSScreen.screens.first else { return }
+        guard let screen = NSScreen.screens.first(where: { $0.companionID == displayID })
+                ?? NSScreen.workingDisplay else { return }
         let area = screen.companionArea
-        let requested = desiredSize
-        let w = min(requested.width, area.width - 16)
-        let h = min(requested.height, area.height - 16)
-        let shelfFrame = CGRect(x: (area.midX - w / 2).rounded(), y: area.maxY - h,
-                                width: w, height: h)
+        guard area.width > 40, area.height > 40 else { return }
+        lastArea = area
+        let shelfFrame = DisplayLayout.shelf(in: area, requested: desiredSize(in: area), scale: screen.backingScaleFactor)
         if shelfFrame != target {
             target = shelfFrame
             size = shelfFrame.size
             panel.setFrame(shelfFrame, display: true)
         }
-        let layout = showLabel ? CompanionLayout(title: summary, controls: controls,
-            transcript: voice.visible, available: area.width - 32) : nil
+        guard showLabel, !expanded || (voice.visible && area.height - shelfFrame.height >= 178) else {
+            if label != nil { label = nil }
+            if floating.isVisible { floating.orderOut(nil) }
+            return
+        }
+        let layout = CompanionLayout(title: summary, controls: controls,
+            transcript: voice.visible, available: area.width - 32)
         label = layout
-        let next = CGSize(width: max(82, (layout?.width ?? 0) + 12),
-                          height: layout.map { 56 + $0.height + 6 } ?? 46)
+        let next = CGSize(width: max(82, layout.width + 12), height: layout.height + 62)
         if next != floatingSize { floatingSize = next }
         let fallback = CompanionPlacement(display: screen.companionID, area: area,
             top: CGPoint(x: area.midX, y: area.maxY - Self.tabSize.height - 12))
         let anchor = placement.flatMap { $0.display == screen.companionID ? $0 : nil } ?? fallback
         let frame = floatingFrame(anchor, in: area, shelf: shelfFrame)
-        if expanded && !voice.visible && frame.intersects(shelfFrame) {
-            floating.orderOut(nil)
-        } else {
-            if floating.frame != frame { floating.setFrame(frame, display: true) }
-            if !floating.isVisible { floating.orderFrontRegardless() }
+        if floating.frame != frame { floating.setFrame(frame, display: true) }
+        if present && !floating.isVisible {
+            floating.alphaValue = 0
+            floating.orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.15
+                floating.animator().alphaValue = 1
+            }
         }
     }
 
@@ -154,6 +212,7 @@ final class NotchController {
         let point = CompanionPlacement(display: screen.companionID, area: area,
                                        top: CGPoint(x: mouse.x, y: mouse.y + 23))
         placement = point
+        displayID = screen.companionID
         floating.setFrame(floatingFrame(point, in: area, shelf: target), display: true)
         if ended {
             if let data = try? JSONEncoder().encode(point) {
@@ -166,13 +225,13 @@ final class NotchController {
     func recenter() {
         placement = nil
         UserDefaults.standard.removeObject(forKey: Self.placementKey)
-        position()
+        summon()
     }
 
     func expand() {
         expanded = true
-        position()
-        if outside == nil {
+        summon()
+        if present && outside == nil {
             outside = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
                 MainActor.assumeIsolated { self?.collapse() }
             }
@@ -237,7 +296,7 @@ struct FloatingView: View {
     var body: some View {
         let v = notch.voice
         let session = group.selected
-        let moving = v.active || group.running > 0 || hover.wrappedValue
+        let moving = notch.label != nil && (v.active || group.running > 0 || hover.wrappedValue)
         return VStack(spacing: 8) {
             Astra(active: moving, level: v.level)
                 .frame(width: 80, height: 46)
@@ -309,15 +368,19 @@ struct NotchView: View {
             if !notch.expanded {
                 ShelfTab(count: group.sessions.count, parked: group.parked,
                          waiting: group.waiting, microphone: notch.voice.enabled || notch.voice.active,
-                         toggle: notch.expand)
+                         talk: {
+                             if notch.voice.active { notch.voice.finish() }
+                             else { notch.voice.begin(.speak) }
+                         }, speaking: notch.voice.active, toggle: notch.expand)
             } else {
                 Group {
                     if let session = notch.picker { picker(session) }
                     else { roster }
                 }
-                .background(Color(hex: 0x101117, 0.94))
+                .padding(.horizontal, 9)
+                .background(Color(hex: 0x0D0E11, 0.97))
                 .background(.regularMaterial)
-                .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 22, bottomTrailingRadius: 22))
+                .clipShape(ShelfShape(radius: 24))
                 .transition(reduce ? .opacity : .scale(scale: 0.92, anchor: .top).combined(with: .opacity))
             }
         }
@@ -344,13 +407,16 @@ struct NotchView: View {
                 icon("chevron.up", "Collapse", notch.collapse)
             }.frame(height: 52)
             Hairline()
-            ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(group.sessions) { session in row(session) }
-                }
-            }.scrollIndicators(.hidden)
+            let rows = VStack(spacing: 0) {
+                ForEach(group.sessions) { session in row(session) }
+            }
+            if CGFloat(group.sessions.count * 64 + 110) <= notch.size.height {
+                rows.frame(maxHeight: .infinity, alignment: .top)
+            } else {
+                ScrollView { rows }.scrollIndicators(.automatic)
+            }
             Hairline()
-            HStack(spacing: 14) {
+            HStack(spacing: 16) {
                 Button { voice.begin(.speak) } label: {
                     HStack(spacing: 7) {
                         Image(systemName: "waveform").foregroundStyle(ice)
@@ -368,11 +434,12 @@ struct NotchView: View {
                         group.selected.model.onOpenSettings()
                     }
                 } label: {
-                    Label(voice.enabled ? "Mute Hey Infinite" : "Hey Infinite…",
+                    Label(voice.enabled ? "Mute" : "Hey Infinite",
                           systemImage: voice.enabled ? "mic.fill" : "mic")
                 }.foregroundStyle(voice.enabled ? ice : Theme.dim)
+                    .help(voice.enabled ? "Stop hands-free listening" : "Set up Hey Infinite")
             }.font(.system(size: 12.5, weight: .medium)).frame(height: 56)
-        }.padding(.horizontal, 20)
+        }.padding(.horizontal, 16)
     }
 
     private func row(_ session: InfiniteSession) -> some View {
@@ -383,15 +450,14 @@ struct NotchView: View {
         return HStack(spacing: 8) {
             Button { notch.open(session) } label: {
                 HStack(spacing: 12) {
-                    Text(String(session.number)).font(Theme.mono(12, .medium))
-                        .foregroundStyle(selected ? ice : Theme.faint)
-                        .frame(width: 24, height: 28)
-                        .overlay(alignment: .leading) {
-                            if selected { Capsule().fill(ice).frame(width: 2, height: 20) }
-                        }
+                    Text(String(session.number)).font(.system(size: 12, weight: .medium)).monospacedDigit()
+                        .foregroundStyle(selected ? ice : Theme.dim)
+                        .frame(width: 26, height: 26)
+                        .background(selected ? ice.opacity(0.15) : .white.opacity(0.055), in: Circle())
                     VStack(alignment: .leading, spacing: 5) {
                         Text(m.runTask.isEmpty ? session.label : m.runTask)
-                            .font(.system(size: 14, weight: .medium)).lineLimit(1)
+                            .font(.system(size: 13.5, weight: .medium)).lineLimit(1)
+                            .help(m.runTask.isEmpty ? session.label : m.runTask)
                         HStack(spacing: 6) {
                             if m.phase == .finished && m.status == "done" {
                                 Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold))
@@ -424,7 +490,7 @@ struct NotchView: View {
                     .padding(.horizontal, 8).frame(height: 28).background(.white.opacity(0.09), in: Capsule())
                 }.disabled(shelf.busy || group.selected.model.listening).help("Restore \(shelf.parked.count) items")
             } else {
-                icon("rectangle.compress.vertical", "Minimize apps or windows") {
+                icon("arrow.down.right.and.arrow.up.left", "Minimize apps or windows") {
                     notch.pick(session, windows: AXIsProcessTrusted())
                 }.disabled(shelf.busy || m.listening || m.needsUser || group.sessions.contains(where: { $0.shelf.busy }))
             }
@@ -494,7 +560,7 @@ struct NotchView: View {
     private func icon(_ name: String, _ label: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: name).font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Theme.dim).frame(width: 25, height: 26).contentShape(Rectangle())
-        }.help(label).accessibilityLabel(label)
+                .foregroundStyle(Theme.dim).frame(width: 28, height: 28).contentShape(Rectangle())
+        }.buttonStyle(ShelfButtonStyle()).help(label).accessibilityLabel(label)
     }
 }

@@ -157,20 +157,18 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     private func frame(height: CGFloat, on screen: NSScreen) -> NSRect {
-        let vf = screen.visibleFrame
-        let top = topY ?? (vf.maxY - vf.height * 0.17)
-        return NSRect(x: (vf.midX - Layout.width / 2).rounded(), y: (top - height).rounded(), width: Layout.width, height: height)
+        let area = screen.companionArea
+        return DisplayLayout.window(in: area, requested: CGSize(width: Layout.width, height: height),
+                                    center: area.midX, top: topY ?? (area.maxY - area.height * 0.17))
     }
 
     private func resize(to h: CGFloat) {
         let h = max(64, ceil(h))
         guard abs(h - lastHeight) > 0.5 else { return }
         lastHeight = h
-        var f = panel.frame
-        let top = f.maxY
-        topY = top
-        f.size.height = h
-        f.origin.y = top - h
+        let area = (panel.screen ?? activeScreen()).companionArea
+        let f = DisplayLayout.window(in: area, requested: CGSize(width: Layout.width, height: h),
+                                     center: panel.frame.midX, top: topY ?? panel.frame.maxY)
         if panel.isVisible {
             NSAnimationContext.runAnimationGroup { c in
                 c.duration = 0.22

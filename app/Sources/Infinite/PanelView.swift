@@ -30,7 +30,7 @@ struct PanelView: View {
             }
             FooterBar(model: model)
         }
-        .frame(width: Layout.width)
+        .frame(maxWidth: Layout.width)
         .fixedSize(horizontal: false, vertical: true)
         .background(GeometryReader { g in Color.clear.preference(key: HeightKey.self, value: g.size.height) })
         .onPreferenceChange(HeightKey.self) { h in onHeight(h) }

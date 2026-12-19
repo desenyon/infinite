@@ -215,6 +215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } onChange: { [weak self] in
             DispatchQueue.main.async { [weak self] in
                 self?.syncIcon()
+                self?.notch.position()
                 self?.track()
             }
         }
@@ -350,6 +351,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             if listening {
                 self.notch.collapse()
+                self.notch.summon()
                 self.voiceOwner = self.active
                 self.model.listening = true
             } else {

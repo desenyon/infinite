@@ -22,9 +22,15 @@ final class SettingsController {
             w.isReleasedWhenClosed = false
             w.appearance = NSAppearance(named: .darkAqua)
             w.backgroundColor = .black
-            w.contentView = NSHostingView(rootView: SettingsView(model: model, drafts: Drafts()))
-            w.center()
+            let host = NSHostingView(rootView: SettingsView(model: model, drafts: Drafts()))
+            host.sizingOptions = []
+            w.contentView = host
             window = w
+        }
+        if let area = NSScreen.workingDisplay?.companionArea, let window, !window.isVisible {
+            let rect = DisplayLayout.window(in: area, requested: CGSize(width: 620, height: 700),
+                                            center: area.midX, top: area.midY + 350)
+            window.setFrame(rect, display: true)
         }
         model.refreshPermissions()
         model.send(["type": "accounts"])
@@ -223,8 +229,7 @@ struct SettingsView: View {
             .padding(.horizontal, 28)
             .padding(.top, 28)
         }
-        .frame(width: 620)
-        .frame(minHeight: 640)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black)
         .environment(\.colorScheme, .dark)
         .tint(.white)
