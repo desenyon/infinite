@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import SwiftUI
 
 @MainActor
@@ -70,18 +71,44 @@ struct SettingsView: View {
                 }
                 .padding(.top, 8)
 
-                Group_(title: "Voice", footer: "With Hey Infinite on, this Mac listens continuously for English commands. Anyone nearby can trigger a task. Listening uses no plan tokens. After a pause, your request goes to the selected provider. Changes require review.") {
+                Group_(title: "Voice", footer: "With Hey Infinite on, this Mac listens continuously for English commands. Anyone nearby can trigger a task. Listening uses no plan tokens. Say “send it” separately or click ↑ to submit to the selected provider. Click the pencil to edit first. Local controls like “stop listening” work immediately.") {
                     let voice = Voice.shared
                     Row(title: "Hey Infinite", detail: voice.armed ? "Listening on this Mac" : voice.preparing ? "Starting…" : "Hold ⌥ Space to talk anytime") {
                         Toggle("Hey Infinite", isOn: Binding(get: { voice.enabled }, set: voice.setEnabled))
                             .toggleStyle(.switch).labelsHidden()
                     }
+                    RowDivider()
+                    Row(title: "Send requests", detail: "Keep listening across pauses or finish automatically") {
+                        Picker("Send requests", selection: Binding(get: { voice.endpoint }, set: { voice.endpoint = $0 })) {
+                            ForEach(Voice.Endpoint.allCases, id: \.self) { option in Text(option.rawValue).tag(option) }
+                        }.labelsHidden().frame(width: 171).disabled(voice.active)
+                    }
+                    RowDivider()
+                    Row(title: "Recognition", detail: "Use installed English models on this Mac") {
+                        Picker("Recognition", selection: Binding(get: { voice.recognition }, set: { voice.recognition = $0 })) {
+                            ForEach(Voice.Recognition.allCases, id: \.self) { option in Text(option.rawValue).tag(option) }
+                        }.labelsHidden().frame(width: 171).disabled(voice.active || voice.preparing)
+                    }
                     if let notice = voice.notice {
                         Text(notice).foregroundStyle(Theme.warn).padding(12)
                     }
                     RowDivider()
-                    Row(title: "Microphone access", detail: "Manage permission in System Settings") {
-                        Button("Open") { Permissions.open("Privacy_Microphone") }.buttonStyle(GlassButtonStyle())
+                    PermissionRow(title: "Microphone", detail: "Voice commands and hands-free listening", granted: model.microphoneGranted) {
+                        Task {
+                            if !(await AVCaptureDevice.requestAccess(for: .audio)) { Permissions.open("Privacy_Microphone") }
+                            model.refreshPermissions()
+                        }
+                    }
+                    RowDivider()
+                    PermissionRow(title: "Accessibility", detail: "Read and operate apps as text", granted: model.axTrusted) {
+                        model.axBannerDismissed = false
+                        Permissions.requestAccessibility()
+                    }
+                    RowDivider()
+                    Row(title: "Running copy", detail: (Bundle.main.bundlePath as NSString).abbreviatingWithTildeInPath) {
+                        Button("Show in Finder") {
+                            NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                        }.buttonStyle(GlassButtonStyle())
                     }
                 }
 
@@ -139,7 +166,7 @@ struct SettingsView: View {
                 }
 
                 Group_(title: "Agent", footer: "~/.infinite/policy.toml adds command rules, off-limits apps and per-run limits.") {
-                    Row(title: "Keep panel open", detail: "Otherwise tasks collapse into the notch when they start.") {
+                    Row(title: "Keep panel open", detail: "Otherwise the floating control shows task progress.") {
                         Toggle("", isOn: $keepPanel).labelsHidden()
                     }
                     RowDivider()
@@ -185,11 +212,6 @@ struct SettingsView: View {
                 }
 
                 Group_(title: "Permissions", footer: "Granted to Infinite.app; the agent process inherits them.") {
-                    PermissionRow(title: "Accessibility", detail: "Read and operate apps as text", granted: model.axTrusted) {
-                        model.axBannerDismissed = false
-                        Permissions.requestAccessibility()
-                    }
-                    RowDivider()
                     PermissionRow(title: "Screen Recording", detail: "OCR fallback for canvases and games (optional)",
                                   granted: model.screenTrusted) { Permissions.requestScreen() }
                 }
@@ -207,6 +229,7 @@ struct SettingsView: View {
         .environment(\.colorScheme, .dark)
         .tint(.white)
         .animation(Theme.spring, value: model.accounts)
+        .onChange(of: Voice.shared.armed) { model.refreshPermissions() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.refreshPermissions()
         }

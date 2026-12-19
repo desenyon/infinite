@@ -53,7 +53,7 @@ final class NotchController {
             if voice.finishing { return "Finishing…" }
             if voice.mode == .hold { return "Release to send" }
             if voice.mode == .dictate { return "Dictating…" }
-            return "Listening · say “send it” to finish"
+            return voice.endpoint == .explicit ? "Listening · say “send it” to finish" : "Listening…"
         }
         let current = workspace.selected
         if current.awaiting { return current.activity }
@@ -238,6 +238,9 @@ struct NotchView: View {
                 } else if v.visible {
                     OrbControl(icon: "xmark", title: "Cancel", perform: v.cancel)
                     if !v.finishing && !v.preparing {
+                        if !session.model.isRunning && !v.text.isEmpty && v.mode != .dictate {
+                            OrbControl(icon: "pencil", title: "Edit before sending", perform: v.edit)
+                        }
                         OrbControl(icon: "arrow.up", title: v.mode == .dictate ? "Insert" : "Send", perform: v.finish)
                     }
                 } else {

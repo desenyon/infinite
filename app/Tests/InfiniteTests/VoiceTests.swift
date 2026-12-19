@@ -9,6 +9,10 @@ import Testing
         gate.receive(phrase, final: true)
         #expect(!gate.awake && gate.text.isEmpty && gate.command == nil)
     }
+    gate.receive("Hey inffinite, cancel", final: false)
+    #expect(gate.awake && gate.text.isEmpty && gate.command == nil)
+    gate.receive("Hey inffinite, cancel", final: true)
+    #expect(!gate.awake && gate.command == nil)
     gate.receive("Hey, INFINITE, read", final: false)
     #expect(gate.awake && gate.text == "read" && gate.command == nil)
     gate.receive("Hey infinity, read", final: true)
@@ -58,7 +62,7 @@ import Testing
     first.segment("Hey Infinite, type", false)
     #expect(voice.active && voice.text == "type")
     first.ended(SpeechFailure.stream)
-    #expect(tasks.isEmpty && first.cancelled && !voice.enabled)
+    #expect(tasks.isEmpty && first.cancelled && voice.enabled && !voice.armed)
     voice.setEnabled(true)
     let second = inputs[1]
     second.segment("Hey Infinite, canceled", true)
@@ -120,4 +124,41 @@ func localAudioReplay() async throws {
         if clip.lastPathComponent.hasPrefix("ignore") { #expect(gate.command == nil) }
         else { #expect(gate.command.map(SpokenAction.init) == .sessions) }
     }
+}
+
+@MainActor @Test func persistentTurnsAndManualReview() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    var input = SampleInput()
+    let voice = Voice(defaults: defaults) {
+        input = SampleInput()
+        return input
+    }
+    var edits = [String](), requests = [String]()
+    voice.onCommand = { mode, text in
+        if mode == .edit { edits.append(text) } else { requests.append(text) }
+    }
+    #expect(Voice.removingSendPhrase("Draft the email but do not send it.") == nil)
+    #expect(Voice.removingSendPhrase("Find the file. Send it.") == "Find the file")
+    #expect(voice.endpoint == .explicit)
+    voice.begin(.speak)
+    for _ in 0..<100 where !voice.active { await Task.yield() }
+    input.segment("Review the pool request.", true)
+    voice.edit()
+    input.ended(nil)
+    #expect(edits == ["Review the pool request."] && requests.isEmpty)
+    voice.begin(.speak)
+    for _ in 0..<100 where !voice.active { await Task.yield() }
+    input.segment("Check my schedule", true)
+    input.segment("for tomorrow", true)
+    #expect(voice.active && !voice.finishing)
+    input.segment("send it", true)
+    input.ended(nil)
+    #expect(requests == ["Check my schedule for tomorrow"])
+    voice.begin(.speak)
+    for _ in 0..<100 where !voice.active { await Task.yield() }
+    input.segment("Find my meetings", true)
+    input.segment("Cancel.", true)
+    #expect(!voice.active && requests.count == 1)
 }

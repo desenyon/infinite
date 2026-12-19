@@ -40,7 +40,7 @@ final class SpeechInput: VoiceInput {
     private var abort: () -> Void = {}
 
     func start(background: Bool) async throws {
-        if #available(macOS 26, *), let speech = await LocalSpeech.installed() {
+        if #available(macOS 26, *), let speech = await LocalSpeech.installed(preferDictation: Voice.shared.recognition == .dictation) {
             guard !cancelled else { return }
             guard let format = await speech.outputFormat else { throw SpeechFailure.assets }
             try await speech.analyzer.prepareToAnalyze(in: format)
@@ -194,9 +194,11 @@ final class SpeechConverter: @unchecked Sendable {
             installed.first { $0.region == "US" } ?? installed.first
     }
 
-    static func installed() async -> LocalSpeech? {
-        // Short dictation delivers the wake phrase earlier in clocked command
-        // replays. Require local assets and never download a model implicitly.
+    static func installed(preferDictation: Bool = false) async -> LocalSpeech? {
+        if !preferDictation, SpeechTranscriber.isAvailable,
+           let locale = english(await SpeechTranscriber.installedLocales) {
+            return LocalSpeech(SpeechTranscriber(locale: locale, preset: .progressiveTranscription))
+        }
         if let locale = english(await DictationTranscriber.installedLocales) {
             return LocalSpeech(DictationTranscriber(locale: locale, preset: .progressiveShortDictation))
         }

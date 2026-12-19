@@ -347,8 +347,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         voice.onCommand = { [weak self] mode, text in
             guard let self else { return }
-            if mode == .dictate {
+            if mode == .dictate || mode == .edit {
                 self.model.insertDictation(text)
+                if mode == .edit { self.open(self.active) }
                 return
             }
             self.perform(SpokenAction(text))
@@ -416,6 +417,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func handleLaunchArguments() {
         let args = CommandLine.arguments
+        if args.contains("--permission-status") {
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                model.refreshPermissions()
+                print("Accessibility=\(model.axTrusted) Microphone=\(model.microphoneGranted) HandsFree=\(voice.armed)")
+                fflush(stdout)
+                if !model.axTrusted || !model.microphoneGranted { settings.show() }
+            }
+        }
         if args.contains("--accessibility") {
             Permissions.requestAccessibility()
             Task {

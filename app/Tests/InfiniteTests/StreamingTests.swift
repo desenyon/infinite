@@ -68,7 +68,7 @@ func clockedSpeech() async throws {
     let suite = UUID().uuidString
     let prefs = try #require(UserDefaults(suiteName: suite))
     defer { prefs.removePersistentDomain(forName: suite) }
-    for name in ["continuous", "paused", "ambient"] {
+    for name in ["continuous", "paused", "ambient", "thinking"] {
         let input = FileInput(file: try AVAudioFile(forReading: folder.appendingPathComponent(name + ".aiff")))
         let voice = Voice(defaults: prefs) { input }
         defer { voice.shutdown() }
@@ -77,13 +77,21 @@ func clockedSpeech() async throws {
         voice.onCapture = { if $0 { wake = input.started?.duration(to: .now) } }
         voice.onCommand = { _, text in commands.append(SpokenAction(text)) }
         voice.setEnabled(true)
-        for _ in 0..<200 {
+        for _ in 0..<(name == "thinking" ? 430 : 200) {
             if !commands.isEmpty || !voice.enabled { break }
             try await Task.sleep(for: .milliseconds(50))
         }
         print("Clocked", name, "wake", String(describing: wake), "command", commands,
               "endpoint", String(describing: input.started?.duration(to: input.stopped ?? .now)))
         #expect(wake != nil)
-        #expect(commands == [.sessions])
+        if name == "thinking" {
+            guard case .request(let task) = commands.first else {
+                Issue.record("Expected a complete, single request")
+                continue
+            }
+            let words = task.lowercased().split { !$0.isLetter }.joined(separator: " ")
+            #expect(words == "find my notes from yesterday and summarize the meeting")
+            #expect(commands.count == 1)
+        } else { #expect(commands == [.sessions]) }
     }
 }

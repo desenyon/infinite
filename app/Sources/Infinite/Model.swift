@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Observation
 
 // MARK: - Wire helpers
@@ -162,6 +163,7 @@ final class AppModel {
     var hostState: HostState = .starting
     var version = ""
     var providers: [ProviderInfo] = []
+    var microphoneGranted = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     var axTrusted = AXIsProcessTrusted()
     var screenTrusted = CGPreflightScreenCaptureAccess()
 
@@ -305,6 +307,7 @@ final class AppModel {
     // MARK: actions
 
     func refreshPermissions() {
+        microphoneGranted = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         axTrusted = AXIsProcessTrusted()
         screenTrusted = CGPreflightScreenCaptureAccess()
     }

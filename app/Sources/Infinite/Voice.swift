@@ -5,9 +5,15 @@ import Observation
 /// Keep no pre-wake transcript, even for a long-running stream.
 struct VoiceGate {
     private static let wake = try! NSRegularExpression(pattern: #"(?i)^[\s\p{P}]*hey[\s,\-–—.!?]+infinite\b[\s,.:!?–—-]*"#)
+    // Apple's progressive decoder sometimes repeats a letter in the wake
+    // word. Permit only a visual preview until the exact final arrives.
+    private static let preview = try! NSRegularExpression(pattern: #"(?i)^[\s\p{P}]*hey[\s,\-–—.!?]+i+n+f+i+n+i+t+e+\b"#)
     private var accepted: Bool
+    enum Control { case cancel, mute, send }
+    private(set) var latestControl: Control?
     private var committed = ""
     private var pending = ""
+    private(set) var beforeControl: String?
     private(set) var awake: Bool
 
     init(manual: Bool) {
@@ -23,7 +29,7 @@ struct VoiceGate {
         if !accepted {
             guard let match = Self.wake.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)),
                   let prefix = Range(match.range, in: value) else {
-                awake = false
+                awake = !final && Self.preview.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) != nil
                 pending = ""
                 return
             }
@@ -31,6 +37,16 @@ struct VoiceGate {
             awake = true
             accepted = final
         }
+        latestControl = nil
+        if final && !value.isEmpty {
+            switch value.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines)) {
+            case "cancel", "never mind", "nevermind": latestControl = .cancel
+            case "stop listening": latestControl = .mute
+            case "send it": latestControl = .send
+            default: break
+            }
+        }
+        beforeControl = latestControl == nil ? nil : committed
         pending = value
         if final {
             committed = text
@@ -65,7 +81,24 @@ enum SpokenAction: Equatable {
 
 @MainActor @Observable
 final class Voice {
-    enum Mode { case wake, hold, dictate, speak }
+    enum Mode { case wake, hold, dictate, speak, edit }
+    enum Endpoint: String, CaseIterable {
+        case explicit = "Until I send"
+        case pause = "After 4 seconds"
+    }
+    enum Recognition: String, CaseIterable {
+        case transcription = "Long-form speech"
+        case dictation = "Quick dictation"
+    }
+    var endpoint: Endpoint {
+        didSet { defaults.set(endpoint.rawValue, forKey: "speechEndpoint") }
+    }
+    var recognition: Recognition {
+        didSet {
+            defaults.set(recognition.rawValue, forKey: "speechRecognition")
+            if armed { begin(.wake) }
+        }
+    }
     static let shared = Voice()
     private(set) var enabled = false
     private(set) var armed = false
@@ -88,9 +121,14 @@ final class Voice {
     init(defaults: UserDefaults = .standard, input: @escaping @MainActor () -> VoiceInput = { SpeechInput() }) {
         self.defaults = defaults
         self.makeInput = input
+        endpoint = Endpoint(rawValue: defaults.string(forKey: "speechEndpoint") ?? "") ?? .explicit
+        recognition = Recognition(rawValue: defaults.string(forKey: "speechRecognition") ?? "") ?? .transcription
     }
 
     @ObservationIgnored private var gate = VoiceGate(manual: false)
+    @ObservationIgnored private var retry: Task<Void, Never>?
+    @ObservationIgnored private var failures = 0
+    @ObservationIgnored private var editing = false
     @ObservationIgnored private var deadline: Task<Void, Never>?
     @ObservationIgnored private var silence: Task<Void, Never>?
     @ObservationIgnored private var dismissal: Task<Void, Never>?
@@ -101,6 +139,7 @@ final class Voice {
     }
 
     func setEnabled(_ value: Bool) {
+        failures = 0
         enabled = value
         if !value { defaults.set(false, forKey: "handsFree") }
         reset()
@@ -134,10 +173,10 @@ final class Voice {
                 try await input.start(background: mode == .wake)
                 guard let self, self.source === input else { return }
                 self.preparing = false
-                if mode == .wake {
+                if mode == .wake && !self.active {
                     self.armed = true
                     self.defaults.set(true, forKey: "handsFree")
-                } else { self.capture() }
+                } else if mode != .wake { self.capture() }
                 self.onChange()
             } catch {
                 guard let self, self.source === input else { return }
@@ -152,18 +191,16 @@ final class Voice {
         active = true
         armed = false
         lastSound = .now
+        failures = 0
         onCapture(true)
         onChange()
-        deadline = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(7))
-            guard !Task.isCancelled, let self else { return }
-            if self.text.isEmpty { self.cancel(); return }
-            try? await Task.sleep(for: .seconds(38))
-            if !Task.isCancelled {
-                self.cancel()
-                self.show("Time limit reached. Nothing sent.")
-            }
-        }
+    }
+
+    // Only an explicit phrase at the end of a finalized utterance can send
+    // a persistent turn. Keep the original spelling of the request itself.
+    static func removingSendPhrase(_ text: String) -> String? {
+        guard let range = text.range(of: #"(?i)(?:^|[,.!?]\s*)send it[\s,.!?]*$"#, options: .regularExpression) else { return nil }
+        return String(text[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func receive(_ segment: String, final: Bool) {
@@ -177,15 +214,36 @@ final class Voice {
         guard !finishing, mode == .wake || mode == .speak else { return }
         silence?.cancel()
         guard !text.isEmpty else { return }
+        if final {
+            // A separate final segment is itself a sentence boundary even
+            // when short dictation omits punctuation.
+            if gate.latestControl == .cancel { cancel(); return }
+            if gate.latestControl == .mute { setEnabled(false); return }
+            if gate.latestControl == .send { finish(); return }
+            switch SpokenAction(text) {
+            case .cancel: cancel(); return
+            case .mute: setEnabled(false); return
+            case .request:
+                if Self.removingSendPhrase(text) != nil { finish(); return }
+            default: finish(); return // exact local controls
+            }
+        }
+        guard endpoint == .pause else { return }
         silence = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(final ? 120 : 350))
+            try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled, let self else { return }
-            while self.lastSound.duration(to: .now) < .milliseconds(840) {
-                try? await Task.sleep(for: .milliseconds(60))
+            while self.lastSound.duration(to: .now) < .seconds(4) {
+                try? await Task.sleep(for: .milliseconds(120))
                 if Task.isCancelled { return }
             }
             self.finish()
         }
+    }
+
+    func edit() {
+        guard active, !finishing else { return }
+        editing = true
+        finish()
     }
 
     func finish() {
@@ -203,12 +261,15 @@ final class Voice {
 
     private func ended(_ error: Error?) {
         if let error { fail(error); return }
-        guard active, finishing || mode != .wake else { fail(SpeechFailure.stream); return }
-        let command = gate.command
-        let mode = mode
+        guard active, finishing || mode == .dictate else { fail(SpeechFailure.stream); return }
+        var command = gate.command
+        let mode = editing ? Mode.edit : mode
+        if let value = command, mode == .wake || mode == .speak {
+            command = gate.latestControl == .send ? gate.beforeControl : (Self.removingSendPhrase(value) ?? value)
+        }
         reset()
         if enabled { begin(.wake) }
-        if let command { onCommand(mode, command) }
+        if let command, !command.isEmpty { onCommand(mode, command) }
     }
 
     func cancel() {
@@ -222,7 +283,18 @@ final class Voice {
     }
 
     private func fail(_ error: Error) {
-        setEnabled(false)
+        let interrupted = (error as? SpeechFailure) == .stream || (error as? SpeechFailure) == .format
+        if enabled && interrupted && failures < 3 {
+            failures += 1
+            reset()
+            show("Audio interrupted. Reconnecting…")
+            retry = Task { [weak self, failures] in
+                try? await Task.sleep(for: .seconds(1 << (failures - 1)))
+                if !Task.isCancelled, let self, self.enabled { self.begin(.wake) }
+            }
+            return
+        }
+        shutdown()
         show(error.localizedDescription)
     }
 
@@ -242,6 +314,8 @@ final class Voice {
     }
 
     private func reset() {
+        editing = false
+        retry?.cancel()
         deadline?.cancel()
         silence?.cancel()
         dismissal?.cancel()
