@@ -1,0 +1,322 @@
+"""`infinite host`: the agent as a JSON-lines process for native front ends.
+
+No ports, no auth surface: the app owns the process and talks over its stdin/stdout.
+
+in  (one JSON object per line)
+  {"type":"start","task":"…","provider":"anthropic","model":null,"api_key":null,"base_url":null,
+   "cwd":"~","mode":"auto"|"confirm","toolsets":"ax","cache_ttl":"5m","budget":24000,"max_steps":40}
+  {"type":"approve","id":3,"allow":true}      answer an approval request
+  {"type":"answer","text":"…"}                answer an `ask`
+  {"type":"stop"}                             cancel the running task at the next safe point
+  {"type":"runs","n":12} / {"type":"macros"}  history for the app
+  {"type":"quit"}
+
+out
+  ready · providers · every agent event (start, step, delta, action, result, step_end, compact,
+  macro, replay, ask, macro_saved, finish) · approval · target (on-screen element or point being
+  acted on) · runs · macros · error · idle
+"""
+from __future__ import annotations
+
+import dataclasses
+import glob
+import itertools
+import json
+import os
+import sys
+import threading
+import time
+
+from . import __version__
+from .agent import Agent
+from .macros import MacroStore
+from .tools import Context, Registry, Result, default_toolsets
+
+
+def _default(o):
+    if dataclasses.is_dataclass(o):
+        return dataclasses.asdict(o)
+    if isinstance(o, (set, tuple)):
+        return list(o)
+    return str(o)
+
+
+LABELS = {"anthropic": "Anthropic", "openai": "OpenAI", "ollama": "Ollama", "lmstudio": "LM Studio",
+          "vllm": "vLLM", "openrouter": "OpenRouter"}
+
+
+class Host:
+    def __init__(self, out=None, state_dir: str | None = None, make_provider=None):
+        self.out = out or sys.stdout
+        self.make_provider = make_provider  # tests inject scripted providers
+        self.closed = False
+        self.lock = threading.Lock()
+        self.state = os.path.abspath(os.path.expanduser(
+            state_dir or os.environ.get("INFINITE_HOME") or "~/.infinite"))
+        self.agent: Agent | None = None
+        self.worker: threading.Thread | None = None
+        self.ids = itertools.count(1)
+        self.waits: dict[int, list] = {}  # id -> [Event, allow]
+        self.answer: list = [threading.Event(), ""]
+
+    # ------------------------------------------------------------ io
+    def send(self, kind: str, /, **data):
+        line = json.dumps({"type": kind, **data}, default=_default, ensure_ascii=False)
+        with self.lock:
+            if self.closed:
+                return
+            try:
+                self.out.write(line + "\n")
+                self.out.flush()
+            except (BrokenPipeError, ValueError, OSError):
+                self.closed = True  # the app went away: stop working for nobody
+                if self.agent:
+                    self.agent.cancel.set()
+
+    @property
+    def busy(self) -> bool:
+        return bool(self.worker and self.worker.is_alive())
+
+    # ------------------------------------------------------------ providers
+    def providers(self, keys: dict | None = None) -> list[dict]:
+        from .providers import PRESETS
+
+        keys = keys or {}
+        out = [{"id": "demo", "label": "Demo", "model": "scripted-demo", "ready": True, "local": True,
+                "note": "scripted model, real tools, no key"}]
+        for name, (kind, url, key_env, model_env, fallback) in PRESETS.items():
+            local = url.startswith("http://localhost")
+            has_key = bool(keys.get(name) or (key_env and os.environ.get(key_env)))
+            ready = has_key if key_env and not local else not local  # local: probed below
+            out.append({"id": name, "label": LABELS.get(name, name.capitalize()),
+                        "model": os.environ.get(model_env) or fallback, "ready": ready, "local": local,
+                        "key_env": key_env,
+                        "note": "" if ready else ("checking…" if local else f"needs {key_env}")})
+        return out
+
+    def _probe_local(self):
+        """Mark local servers that are actually listening (fast, off the main thread)."""
+        import socket
+
+        found = {}
+        for name, port in (("ollama", 11434), ("lmstudio", 1234), ("vllm", 8000)):
+            s = socket.socket()
+            s.settimeout(0.15)
+            try:
+                found[name] = s.connect_ex(("127.0.0.1", port)) == 0
+            finally:
+                s.close()
+        provs = self.providers()
+        for p in provs:
+            if p["id"] in found:
+                p["ready"] = found[p["id"]]
+                p["note"] = "" if p["ready"] else "not running"
+        self.send("providers", providers=provs)
+
+    @staticmethod
+    def permissions() -> dict:
+        perms = {"accessibility": None, "screen": None}
+        if sys.platform != "darwin":
+            return perms
+        try:
+            import ApplicationServices as AS
+
+            perms["accessibility"] = bool(AS.AXIsProcessTrusted())
+        except Exception:
+            pass
+        try:
+            import Quartz
+
+            perms["screen"] = bool(Quartz.CGPreflightScreenCaptureAccess())
+        except Exception:
+            pass
+        return perms
+
+    # ------------------------------------------------------------ waits
+    def _wait(self, ev: threading.Event) -> bool:
+        while not ev.wait(0.1):
+            if self.agent and self.agent.cancel.is_set():
+                return False
+        return True
+
+    def _approve(self, command: str, reason: str = "risky") -> bool:
+        i = next(self.ids)
+        ev = threading.Event()
+        self.waits[i] = [ev, False]
+        self.send("approval", id=i, command=command, reason=reason)
+        ok = self._wait(ev) and self.waits[i][1]
+        self.waits.pop(i, None)
+        self.send("approval_done", id=i, allow=ok)
+        return ok
+
+    def _ask(self, question: str) -> str:
+        # The `ask` event went out before this call; an answer may already be here.
+        got = self._wait(self.answer[0])
+        text = self.answer[1]
+        self.answer = [threading.Event(), ""]
+        if not got:
+            return "(user stopped the task)"
+        return text or "(no answer)"
+
+    # ------------------------------------------------------------ run
+    def start(self, msg: dict):
+        if self.busy:
+            self.send("error", message="a task is already running")
+            return
+        from . import demo
+        from .providers import make
+
+        name = msg.get("provider") or "anthropic"
+        task = (msg.get("task") or "").strip()
+        cwd = os.path.abspath(os.path.expanduser(msg.get("cwd") or "~"))
+        try:
+            if self.make_provider:
+                provider = self.make_provider(msg)
+            elif name == "demo":
+                provider = demo.provider(float(msg.get("pace", 0.012)))
+                cwd = demo.workspace()
+                task = task or demo.TASK
+            else:
+                provider = make(name, msg.get("model") or None, msg.get("base_url") or None,
+                                api_key=msg.get("api_key") or None, cache_ttl=msg.get("cache_ttl", "5m"))
+        except ValueError as e:
+            self.send("error", message=str(e), provider=name)
+            return
+        if not task:
+            self.send("error", message="empty task")
+            return
+
+        self.answer = [threading.Event(), ""]
+        yolo = bool(msg.get("yolo"))
+        ctx = Context(cwd=cwd, result_budget=int(msg.get("result_budget", 1200)),
+                      approve=(lambda c: True) if yolo else (lambda c: self._approve(c, "risky")),
+                      on_event=lambda kind, data: self.send(kind, **data))
+        reg = Registry(default_toolsets(), ctx)
+        for ts in filter(None, (msg.get("toolsets", "ax" if sys.platform == "darwin" else "") or "").split(",")):
+            reg.load([ts.strip()])  # unavailable toolsets just stay lazy
+        if msg.get("mode") == "confirm":
+            self._supervise(reg)
+
+        self.agent = Agent(provider, reg, budget=int(msg.get("budget", 24_000)),
+                           max_steps=int(msg.get("max_steps", 40)), max_output=int(msg.get("max_output", 1024)),
+                           macros=MacroStore(os.path.join(self.state, "macros")), state_dir=self.state,
+                           on_event=lambda kind, data: self.send(kind, **data),
+                           ask_user=self._ask, cache_ttl=msg.get("cache_ttl", "5m"))
+        agent = self.agent
+
+        def run():
+            t0 = time.monotonic()
+            try:
+                agent.run(task, use_macros=name != "demo" and not msg.get("no_macros"))
+            except Exception as e:  # never kill the host
+                self.send("error", message=f"{type(e).__name__}: {e}")
+            finally:
+                reg.close()
+                self.send("idle", elapsed=time.monotonic() - t0)
+
+        self.worker = threading.Thread(target=run, daemon=True, name="infinite-agent")
+        self.worker.start()
+
+    def _supervise(self, reg: Registry):
+        """Confirm mode: every command that changes something waits for the user."""
+        inner = reg.execute
+
+        def execute(a):
+            hit = reg.resolve(a) if a.name != "use" else None
+            if hit and not hit[1].observe and not self._approve(a.raw, "confirm"):
+                return Result("denied by user; choose another approach or `ask`", ok=False)
+            return inner(a)
+
+        reg.execute = execute  # type: ignore[method-assign]
+
+    # ------------------------------------------------------------ history
+    def runs(self, n: int = 12) -> list[dict]:
+        from .ledger import load
+
+        out = []
+        for f in sorted(glob.glob(os.path.join(self.state, "runs", "*.jsonl")))[-n:][::-1]:
+            try:
+                ev = load(f)
+            except Exception:
+                continue
+            if not ev:
+                continue
+            end = next((e for e in reversed(ev) if e["type"] == "end"), None)
+            start = ev[0]
+            u = (end or {}).get("usage") or {}
+            out.append({"id": os.path.basename(f)[:-6], "task": start.get("task", ""),
+                        "provider": start.get("provider"), "model": start.get("model"), "t": start.get("t"),
+                        "status": (end or {}).get("status", "running"), "steps": (end or {}).get("steps", 0),
+                        "prompt": sum(u.get(k, 0) for k in ("input", "cache_read", "cache_write")),
+                        "cached": u.get("cache_read", 0), "output": u.get("output", 0),
+                        "raw_obs": (end or {}).get("raw_obs", 0), "sent_obs": (end or {}).get("sent_obs", 0),
+                        "cost": (end or {}).get("cost"), "answer": (end or {}).get("answer", "")})
+        return out
+
+    # ------------------------------------------------------------ loop
+    def handle(self, msg: dict):
+        t = msg.get("type")
+        if t == "start":
+            self.start(msg)
+        elif t == "approve":
+            w = self.waits.get(int(msg.get("id", 0)))
+            if w:
+                w[1] = bool(msg.get("allow"))
+                w[0].set()
+        elif t == "answer":
+            self.answer[1] = str(msg.get("text", ""))
+            self.answer[0].set()
+        elif t == "stop":
+            if self.agent:
+                self.agent.cancel.set()
+            for w in list(self.waits.values()):
+                w[0].set()
+            self.answer[0].set()
+        elif t == "runs":
+            self.send("runs", runs=self.runs(int(msg.get("n", 12))))
+        elif t == "macros":
+            store = MacroStore(os.path.join(self.state, "macros"))
+            self.send("macros", macros=[{"name": m.name, "task": m.task, "steps": len(m.steps), "runs": m.runs}
+                                        for m in store.all()])
+        elif t == "providers":
+            threading.Thread(target=self._probe_local, daemon=True).start()
+        elif t == "ping":
+            self.send("pong", busy=self.busy)
+        else:
+            self.send("error", message=f"unknown message type {t!r}")
+
+    def serve(self, inp=None) -> int:
+        inp = inp or sys.stdin
+        self.send("ready", version=__version__, pid=os.getpid(), state=self.state, cwd=os.path.expanduser("~"),
+                  providers=self.providers(), permissions=self.permissions(), platform=sys.platform)
+        threading.Thread(target=self._probe_local, daemon=True).start()
+        for line in inp:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError as e:
+                self.send("error", message=f"bad json: {e}")
+                continue
+            if msg.get("type") == "quit":
+                break
+            try:
+                self.handle(msg)
+            except Exception as e:
+                self.send("error", message=f"{type(e).__name__}: {e}")
+        if self.agent:
+            self.agent.cancel.set()
+            for w in list(self.waits.values()):
+                w[0].set()
+            self.answer[0].set()
+        if self.worker:
+            self.worker.join(timeout=3)
+        return 0
+
+
+def main(state_dir: str | None = None) -> int:
+    # stdout is the protocol channel: anything else a library prints must go to stderr.
+    proto = sys.stdout
+    sys.stdout = sys.stderr
+    return Host(out=proto, state_dir=state_dir).serve()
