@@ -249,7 +249,8 @@ def test_live_glance_on_this_mac(tmp_path):
         pytest.skip("no Accessibility permission")
     from infinite.tools import Context, ax_macos
 
-    app = NSWorkspace.sharedWorkspace().frontmostApplication()
+    app = next(a for a in NSWorkspace.sharedWorkspace().runningApplications()
+               if a.bundleIdentifier() == "com.apple.finder")
     ctx = Context()
     t0 = time.monotonic()
     g = ax_macos.glance(ctx, app.processIdentifier(), deep=True)
