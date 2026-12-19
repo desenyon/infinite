@@ -1,5 +1,12 @@
 # Changes
 
+## 2026-12-18 · Physical top edge and 100 improvements
+
+- [Full list](100-UPGRADES.md) with ten changes in each of ten areas and links to verification notes.
+- Aligned the notch to the physical top of each display. The camera divides the controls on supported laptops. Pin or hide the notch from its context menu.
+- Verified real app visibility after a hide or restore request. The three-app check exposed a false return from AppKit even when the hide succeeded.
+- Extended automatic speech, approvals, native discovery, browser observations, history budgets, ChatGPT streaming and the shared host. Added adaptive settings, composer and receipts.
+
 ## 2026-12-18 · Single-instance desktop and flowing Astra
 
 - Made one desktop owner responsible for hosts, windows and the microphone. Direct launches now honor the same lock. Development install swaps in one verified bundle and links the build path to it.
