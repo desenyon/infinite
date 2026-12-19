@@ -66,7 +66,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let path = UserDefaults.standard.string(forKey: "shellPATH") { shellEnv["PATH"] = path }
         startHost(active)
         handleLaunchArguments()
-        if !CommandLine.arguments.contains("--run") { voice.resume() }
+        // Restore an existing grant silently. Reinstalling or revoking a
+        // permission must not turn an ordinary launch into another prompt.
+        if !CommandLine.arguments.contains("--run") &&
+            (model.microphoneGranted || CommandLine.arguments.contains("--setup-microphone")) {
+            voice.resume()
+        }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let env = ShellEnvironment.load()
             DispatchQueue.main.async { [weak self] in

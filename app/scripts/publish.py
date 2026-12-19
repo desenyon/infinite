@@ -8,18 +8,23 @@ import subprocess
 import sys
 import tempfile
 
+import signing
+
 build = Path(__file__).resolve().parents[1] / "build"
 installed = (Path.home() / "Applications").resolve() / "Infinite.app"
 
 
-def development_app(path):
-    signature = subprocess.run(["codesign", "-dvvv", path], capture_output=True, text=True)
-    lines = signature.stderr.splitlines()
-    return "Identifier=dev.infinite.app" in lines and "Signature=adhoc" in lines
+def development_app(path, *, incoming=False):
+    identity = signing.signer(path)
+    if identity == "-":
+        # An existing ad hoc development bundle may be migrated once.
+        # Never allow an incoming ad hoc build to undo the migration.
+        return not incoming or signing.configured() is None
+    return identity is not None and identity == signing.configured()
 
 
 def verify(path):
-    subprocess.run(["codesign", "--verify", "--deep", "--strict", path], check=True)
+    subprocess.run([signing.CODESIGN, "--verify", "--deep", "--strict", path], check=True)
 
 
 def previous_builds():
@@ -36,10 +41,12 @@ def publish(source, target, install):
         if build in path.parents and any(part.lower() == "backlog" for part in path.relative_to(build).parts):
             sys.exit("The backlog is reserved for published releases.")
     if install and source == build / "Infinite.app" and source.is_symlink() and source.resolve() == target:
+        if not development_app(target, incoming=True):
+            sys.exit("Installed Infinite does not match your configured identity.")
         verify(target)
         return
-    if source.is_symlink() or not development_app(source):
-        sys.exit(f"Expected an Infinite development bundle at {source}")
+    if source.is_symlink() or not development_app(source, incoming=True):
+        sys.exit(f"Expected an Infinite development bundle matching the configured signing identity at {source}")
     verify(source)
     if not install and (source == installed or target == installed):
         sys.exit("Use --install to update ~/Applications/Infinite.app")

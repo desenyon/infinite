@@ -76,7 +76,13 @@ final class SpeechInput: VoiceInput {
     }
 
     private func authorizeMicrophone() async throws {
-        guard await AVCaptureDevice.requestAccess(for: .audio) else { throw SpeechFailure.microphone }
+        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        case .authorized: return
+        case .notDetermined:
+            if await AVCaptureDevice.requestAccess(for: .audio) { return }
+        default: break
+        }
+        throw SpeechFailure.microphone
     }
 
     // Legacy manual input must fail closed on devices that only offer remote recognition.

@@ -40,7 +40,7 @@ if [[ -z "$BACKEND" ]]; then
   BACKEND="bundled"
 fi
 
-codesign --force --sign - --identifier dev.infinite.app "$APP" >/dev/null
+/usr/bin/python3 scripts/signing.py sign "$APP"
 if [[ "${1:-}" == "--install" ]]; then
   bash scripts/install.sh "$APP"
 else
