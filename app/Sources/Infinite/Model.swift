@@ -300,8 +300,11 @@ final class AppModel {
         screenTrusted = CGPreflightScreenCaptureAccess()
     }
 
-    func submit() {
-        let task = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    private var lastWasVoice = false
+
+    func submit(spoken: String? = nil) {
+        let voice = spoken != nil
+        let task = (spoken ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !isRunning, hostState == .ready else { return }
         let pid = selectedProvider?.id ?? "demo"
         guard !task.isEmpty || pid == "demo" else { return }
@@ -310,7 +313,8 @@ final class AppModel {
                 ?? "\(p.label) isn't running on this Mac."
             return
         }
-        let follow = canFollowUp && !task.isEmpty
+        let follow = canFollowUp && lastWasVoice == voice && !task.isEmpty
+        lastWasVoice = voice
         if follow {
             previous.append(PastTurn(id: turn, task: runTask, answer: answer, status: status,
                                      calls: receipt.calls, tokens: totals.prompt + totals.output,
@@ -327,7 +331,12 @@ final class AppModel {
         var msg = message("start")
         msg["task"] = task
         if follow { msg["follow_up"] = true }
-        draft = ""
+        if voice {
+            msg["mode"] = "confirm"
+            msg["allow_code"] = false
+            msg["allow_pointer"] = false
+            msg.removeValue(forKey: "context_pid")
+        } else { draft = "" }
         send(msg)
         onRunStart()
     }
@@ -349,7 +358,7 @@ final class AppModel {
         return msg
     }
 
-    /// First keystroke (or voice): build the run, read the frontmost app and warm the model now,
+    /// First keystroke: build the run, read the frontmost app and warm the model now,
     /// so Enter goes straight to the first token.
     func prepare() {
         guard !isRunning, hostState == .ready, selectedProvider?.ready == true else { return }

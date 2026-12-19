@@ -24,7 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panel: PanelController { active.panel }
     private var settings: SettingsController { active.settings }
     private var notch: NotchController!
-    let voice = Voice()
+    let voice = Voice.shared
     private var statusItem: NSStatusItem!
     private var hotkey: Hotkey?
     private var holdTimer: Timer?
@@ -32,7 +32,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var dashboard: Process?
     private var dashboardURL: URL?
     private var shellEnv: [String: String] = [:]
-    private var iconTimer: Timer?
     private var quitting = false
 
     // MARK: lifecycle
@@ -55,6 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let path = UserDefaults.standard.string(forKey: "shellPATH") { shellEnv["PATH"] = path }
         startHost(active)
         handleLaunchArguments()
+        if !CommandLine.arguments.contains("--run") { voice.resume() }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let env = ShellEnvironment.load()
             DispatchQueue.main.async { [weak self] in
@@ -66,8 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let args = CommandLine.arguments
         if args.contains("--accessibility") || args.contains("--notch") { return }
-        if !UserDefaults.standard.bool(forKey: "launchedBefore") || args.contains("--show") {
-            UserDefaults.standard.set(true, forKey: "launchedBefore")
+        if args.contains("--show") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.panel.show(key: true) }
         }
     }
@@ -97,16 +96,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ note: Notification) {
         quitting = true
+        voice.shutdown()
         workspace.sessions.forEach { $0.shutdown() }
         dashboard?.terminate()
     }
 
     @objc private func newSession() {
         guard voiceOwner == nil else { return }
+        let session = makeSession()
+        open(session)
+    }
+
+    private func makeSession() -> InfiniteSession {
         let session = workspace.add()
         wireModel(session)
         startHost(session)
-        open(session)
+        return session
     }
 
     private func open(_ session: InfiniteSession) {
@@ -221,22 +226,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return img
     }
 
-    /// While working, the menu bar glyph breathes; it stays still otherwise.
     private func syncIcon() {
-        let busy = workspace.running > 0 || model.listening
-        if busy && iconTimer == nil {
-            var t = 0.0
-            iconTimer = Timer.scheduledTimer(withTimeInterval: 1 / 20, repeats: true) { [weak self] _ in
-                t += 1 / 20
-                MainActor.assumeIsolated {
-                    self?.statusItem.button?.alphaValue = 0.55 + 0.45 * (0.5 + 0.5 * cos(t * 4))
-                }
-            }
-        } else if !busy {
-            iconTimer?.invalidate()
-            iconTimer = nil
-            statusItem.button?.alphaValue = 1
-        }
+        statusItem.button?.image = icon(phase: workspace.running > 0 || model.listening ? 1 : 0)
     }
 
     @objc private func statusClicked() {
@@ -251,6 +242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let m = NSMenu()
         m.addItem(withTitle: "Open Infinite", action: #selector(openPanel), keyEquivalent: " ").keyEquivalentModifierMask = [.option]
         m.addItem(withTitle: "New Infinite", action: #selector(newSession), keyEquivalent: "n")
+        m.addItem(withTitle: voice.enabled ? "Turn Off Hey Infinite" : "Enable Hey Infinite…", action: #selector(toggleWake), keyEquivalent: "")
         m.addItem(withTitle: "Show Infinites", action: #selector(showNotch), keyEquivalent: "i")
         if model.isRunning { m.addItem(withTitle: "Stop Task", action: #selector(stopTask), keyEquivalent: "") }
         m.addItem(.separator())
@@ -268,6 +260,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func openPanel() { open(active) }
+    @objc private func toggleWake() {
+        if voice.enabled { voice.setEnabled(false) } else { settings.show() }
+    }
     @objc private func showNotch() { notch.expand() }
     @objc private func stopTask() { model.stop() }
     @objc private func openSettings() { settings.show() }
@@ -310,9 +305,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.holdTimer?.invalidate()
                 self.holdTimer = Timer.scheduledTimer(withTimeInterval: 0.32, repeats: false) { [weak self] _ in
                     MainActor.assumeIsolated {
-                        guard let self, !self.model.isRunning else { return }
+                        guard let self, !self.voice.active else { return }
                         self.heldForVoice = true
-                        self.startVoice(autoSubmit: true)
+                        self.voice.begin(.hold)
                     }
                 }
             }
@@ -324,65 +319,81 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.holdTimer = nil
                 if self.heldForVoice {
                     self.heldForVoice = false
-                    self.voice.stop()
+                    if self.voice.mode == .hold { self.voice.finish() }
                 } else {
-                    self.panel.toggle()
+                    if self.voice.active { self.voice.cancel() }
+                    else { self.panel.toggle() }
                 }
             }
         }
     }
 
     private weak var voiceOwner: InfiniteSession?
-    private var submitAfterVoice = false
 
     private func wireVoice() {
-        voice.onText = { [weak self] text in self?.voiceOwner?.model.draft = text }
-        voice.onLevel = { [weak self] level in
-            guard let model = self?.voiceOwner?.model else { return }
-            model.micLevel = model.micLevel * 0.4 + level * 0.6
-        }
-        voice.onEnd = { [weak self] in
-            guard let self, let model = self.voiceOwner?.model else { return }
-            self.voiceOwner = nil
-            model.listening = false
-            if self.submitAfterVoice && !model.draft.trimmingCharacters(in: .whitespaces).isEmpty {
-                model.submit()
+        voice.onChange = { [weak self] in self?.notch.position() }
+        voice.onCapture = { [weak self] listening in
+            guard let self else { return }
+            if listening {
+                self.notch.collapse()
+                self.voiceOwner = self.active
+                self.model.listening = true
+            } else {
+                self.voiceOwner?.model.listening = false
+                self.voiceOwner = nil
             }
-            self.submitAfterVoice = false
+        }
+        voice.onCommand = { [weak self] mode, text in
+            guard let self else { return }
+            if mode == .dictate {
+                if !self.model.isRunning {
+                    self.model.draft += (self.model.draft.isEmpty ? "" : " ") + text
+                    self.model.focusTick += 1
+                }
+                return
+            }
+            self.perform(SpokenAction(text))
         }
     }
 
     private func toggleVoice() {
-        if voice.active { voice.stop() } else { startVoice(autoSubmit: false) }
+        if voice.active { voice.finish() }
+        else if !model.isRunning { voice.begin(.dictate) }
     }
 
-    private func startVoice(autoSubmit: Bool) {
-        guard voiceOwner == nil, !model.isRunning else { return }
-        let model = active.model
-        voiceOwner = active
-        model.listening = true
-        panel.show(key: true)
-        Task { @MainActor in
-            if let err = await voice.authorize() {
-                model.error = err
-                model.listening = false
-                voiceOwner = nil
+    private func perform(_ action: SpokenAction) {
+        switch action {
+        case .cancel: break
+        case .mute: voice.setEnabled(false)
+        case .stop:
+            if model.isRunning { model.stop() } else { voice.show("No task running in \(active.label).") }
+        case .sessions: notch.expand()
+        case .create:
+            workspace.select(makeSession())
+            notch.expand()
+        case .select(let number):
+            guard let session = workspace.sessions.first(where: { $0.number == number }) else {
+                voice.show("Infinite \(number) isn’t open.")
                 return
             }
-            if autoSubmit && holdTimer == nil {
-                model.listening = false
-                voiceOwner = nil
+            workspace.select(session)
+            notch.expand()
+        case .restore:
+            if !active.shelf.parked.isEmpty && !active.shelf.busy { active.shelf.change() }
+            else { notch.expand() }
+        case .type: open(active)
+        case .settings: settings.show()
+        case .request(let task):
+            guard !model.isRunning else {
+                voice.show("\(active.label) is busy. Say “Hey Infinite, new Infinite”.")
                 return
             }
-            do {
-                model.draft = ""
-                submitAfterVoice = autoSubmit
-                try voice.start()
-            } catch {
-                model.listening = false
-                voiceOwner = nil
-                model.error = "Couldn't start the microphone: \(error.localizedDescription)"
+            guard model.hostState == .ready, model.selectedProvider != nil else {
+                voice.show("Agent unavailable. Check Settings.")
+                return
             }
+            model.submit(spoken: task)
+            if let error = model.error { voice.show(error) }
         }
     }
 

@@ -1,8 +1,6 @@
 import AppKit
-import AVFoundation
 import Carbon
 import Security
-import Speech
 
 // MARK: - Global hotkey (Carbon: no Accessibility permission needed, reports press and release)
 
@@ -31,85 +29,6 @@ final class Hotkey {
     deinit {
         if let ref { UnregisterEventHotKey(ref) }
         if let handler { RemoveEventHandler(handler) }
-    }
-}
-
-// MARK: - Voice (on-device when available)
-
-@MainActor
-final class Voice {
-    private let engine = AVAudioEngine()
-    private var request: SFSpeechAudioBufferRecognitionRequest?
-    private var task: SFSpeechRecognitionTask?
-    private let recognizer = SFSpeechRecognizer(locale: .current) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
-    private(set) var active = false
-
-    var onText: (String) -> Void = { _ in }
-    var onLevel: (Double) -> Void = { _ in }
-    var onEnd: () -> Void = {}
-
-    func authorize() async -> String? {
-        let speech: SFSpeechRecognizerAuthorizationStatus = await withCheckedContinuation { c in
-            SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0) }
-        }
-        guard speech == .authorized else { return "Speech recognition is off for Infinite (System Settings › Privacy › Speech Recognition)." }
-        let mic = await AVCaptureDevice.requestAccess(for: .audio)
-        guard mic else { return "Microphone access is off for Infinite (System Settings › Privacy › Microphone)." }
-        guard recognizer?.isAvailable == true else { return "Speech recognition isn't available right now." }
-        return nil
-    }
-
-    func start() throws {
-        guard !active, let recognizer else { return }
-        let req = SFSpeechAudioBufferRecognitionRequest()
-        req.shouldReportPartialResults = true
-        if recognizer.supportsOnDeviceRecognition { req.requiresOnDeviceRecognition = true }
-        req.addsPunctuation = true
-        request = req
-
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        input.removeTap(onBus: 0)
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buf, _ in
-            req.append(buf)
-            guard let ch = buf.floatChannelData?[0] else { return }
-            let n = Int(buf.frameLength)
-            var sum: Float = 0
-            for i in stride(from: 0, to: n, by: 4) { sum += ch[i] * ch[i] }
-            let rms = sqrt(sum / Float(max(1, n / 4)))
-            let level = Double(min(1, max(0, (20 * log10(max(rms, 1e-6)) + 50) / 40)))
-            DispatchQueue.main.async { self?.onLevel(level) }
-        }
-        engine.prepare()
-        try engine.start()
-        active = true
-        task = recognizer.recognitionTask(with: req) { [weak self] result, error in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if let result { self.onText(result.bestTranscription.formattedString) }
-                if error != nil || result?.isFinal == true { self.finish() }
-            }
-        }
-    }
-
-    /// Stop listening; the final transcript arrives through onText, then onEnd.
-    func stop() {
-        guard active else { return }
-        request?.endAudio()
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.finish() }
-    }
-
-    private func finish() {
-        guard active else { return }
-        active = false
-        if engine.isRunning { engine.stop(); engine.inputNode.removeTap(onBus: 0) }
-        task?.cancel()
-        task = nil
-        request = nil
-        onLevel(0)
-        onEnd()
     }
 }
 

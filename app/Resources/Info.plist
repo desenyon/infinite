@@ -15,8 +15,8 @@
 	<key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSSupportsAutomaticTermination</key><false/>
-	<key>NSMicrophoneUsageDescription</key><string>Hold ⌥Space to tell Infinite what to do.</string>
-	<key>NSSpeechRecognitionUsageDescription</key><string>Infinite turns your voice into tasks, on device when your Mac supports it.</string>
+	<key>NSMicrophoneUsageDescription</key><string>Use the microphone for voice commands and, if enabled, listen locally for “Hey Infinite”.</string>
+	<key>NSSpeechRecognitionUsageDescription</key><string>Transcribe spoken commands on this Mac. Only a submitted task goes to your selected provider.</string>
 	<key>NSAppleEventsUsageDescription</key><string>Infinite types and presses keys in apps you ask it to operate.</string>
 	<key>InfiniteBackend</key><string>__BACKEND__</string>
 </dict>

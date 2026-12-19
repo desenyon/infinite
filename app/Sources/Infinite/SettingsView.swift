@@ -70,6 +70,21 @@ struct SettingsView: View {
                 }
                 .padding(.top, 8)
 
+                Group_(title: "Voice", footer: "With Hey Infinite on, this Mac listens continuously for English commands. Anyone nearby can trigger a task. Listening uses no plan tokens. After a pause, your request goes to the selected provider. Changes require review.") {
+                    let voice = Voice.shared
+                    Row(title: "Hey Infinite", detail: voice.armed ? "Listening on this Mac" : voice.preparing ? "Starting…" : "Hold ⌥ Space to talk anytime") {
+                        Toggle("Hey Infinite", isOn: Binding(get: { voice.enabled }, set: voice.setEnabled))
+                            .toggleStyle(.switch).labelsHidden()
+                    }
+                    if let notice = voice.notice {
+                        Text(notice).foregroundStyle(Theme.warn).padding(12)
+                    }
+                    RowDivider()
+                    Row(title: "Microphone access", detail: "Manage permission in System Settings") {
+                        Button("Open") { Permissions.open("Privacy_Microphone") }.buttonStyle(GlassButtonStyle())
+                    }
+                }
+
                 Group_(title: "Accounts", footer: "ChatGPT uses your plan limits. OpenRouter spends credits. Connections use a private file on this Mac. Reconnect accounts from earlier versions.") {
                     ForEach(Array(model.accounts.enumerated()), id: \.element.id) { i, a in
                         if i > 0 { RowDivider() }

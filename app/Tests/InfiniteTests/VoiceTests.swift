@@ -1,0 +1,121 @@
+import AVFoundation
+import Speech
+import Testing
+@testable import Infinite
+
+@Test func exactWakeOnly() {
+    var gate = VoiceGate(manual: false)
+    for phrase in ["", "Hey", "Hey infinitely", "Hey infinity", "Hey InfiniteX", "they say hey Infinite", "Infinite", "K Infinite"] {
+        gate.receive(phrase, final: true)
+        #expect(!gate.awake && gate.text.isEmpty && gate.command == nil)
+    }
+    gate.receive("Hey, INFINITE, read", final: false)
+    #expect(gate.awake && gate.text == "read" && gate.command == nil)
+    gate.receive("Hey infinity, read", final: true)
+    #expect(!gate.awake && gate.command == nil)
+    gate.receive("Hey Infinite!", final: true)
+    #expect(gate.awake && gate.command == nil)
+    gate.receive("Show", final: false)
+    gate.receive("Show my sessions.", final: true)
+    #expect(gate.command == "Show my sessions.")
+    #expect(SpokenAction(gate.text) == .sessions)
+    #expect(SpokenAction("Switch to Infinite two.") == .select(2))
+    #expect(SpokenAction("stop listening") == .mute)
+    #expect(SpokenAction("stop.") == .stop)
+    #expect(SpokenAction("yes") == .cancel)
+    #expect(SpokenAction("stop at noon") == .request("stop at noon"))
+}
+
+@MainActor private final class SampleInput: VoiceInput {
+    var segment: (String, Bool) -> Void = { _, _ in }
+    var level: (Double) -> Void = { _ in }
+    var ended: (Error?) -> Void = { _ in }
+    var cancelled = false
+    func start(background: Bool) async throws {}
+    func finish() {}
+    func cancel() { cancelled = true }
+}
+
+@MainActor @Test func voiceBoundaries() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    var inputs = [SampleInput]()
+    let voice = Voice(defaults: defaults) {
+        let input = SampleInput()
+        inputs.append(input)
+        return input
+    }
+    var tasks = [String]()
+    voice.onCommand = { _, text in tasks.append(text) }
+    voice.resume()
+    #expect(inputs.isEmpty)
+    voice.setEnabled(true)
+    await Task.yield()
+    let first = inputs[0]
+    first.segment("This should never leave.", true)
+    #expect(!voice.active && voice.text.isEmpty && tasks.isEmpty)
+    first.segment("Hey Infinite, type", false)
+    #expect(voice.active && voice.text == "type")
+    first.ended(SpeechFailure.stream)
+    #expect(tasks.isEmpty && first.cancelled && !voice.enabled)
+    voice.setEnabled(true)
+    let second = inputs[1]
+    second.segment("Hey Infinite, canceled", true)
+    voice.cancel()
+    second.ended(nil)
+    second.segment("Hey Infinite, late", true)
+    #expect(!voice.active && tasks.isEmpty)
+    let third = inputs[2]
+    third.segment("Hey Infinite, look", false)
+    third.segment("Hey Infinite, look up flights.", true)
+    third.ended(nil)
+    third.ended(nil)
+    #expect(tasks == ["look up flights."] && inputs.count == 4)
+    voice.setEnabled(false)
+    #expect(inputs.last?.cancelled == true && !voice.visible)
+}
+
+@MainActor @Test func voicePolicyAndDraftIsolation() throws {
+    let model = AppModel()
+    model.draft = "Keep this typed text"
+    model.apply(["type":"ready", "providers":[["id":"native","ready":true]]])
+    var sent = [JSON]()
+    model.send = { sent.append($0) }
+    model.submit(spoken: "Show my files")
+    #expect(sent.count == 1)
+    let request = try #require(sent.first)
+    #expect(request.str("type") == "start" && request.str("mode") == "confirm")
+    #expect(request["allow_code"] as? Bool == false && request["allow_pointer"] as? Bool == false)
+    #expect(request["context_pid"] == nil && model.draft == "Keep this typed text")
+}
+
+@MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["INFINITE_AUDIO"] != nil))
+func localAudioReplay() async throws {
+    guard #available(macOS 26, *) else { return }
+    let locale = try #require(await LocalSpeech.locale())
+    let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["INFINITE_AUDIO"]!)
+    let clips = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+        .filter { $0.pathExtension == "aiff" }.sorted { $0.path < $1.path }
+    #expect(!clips.isEmpty)
+    for clip in clips {
+        let speech = LocalSpeech(locale: locale)
+        let output = try #require(await speech.outputFormat)
+        let file = try AVAudioFile(forReading: clip)
+        let converter = try SpeechConverter(from: file.processingFormat, to: output)
+        let (stream, pipe) = AsyncStream<AnalyzerInput>.makeStream()
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 1024))
+        while file.framePosition < file.length {
+            try file.read(into: buffer)
+            let converted = try #require(converter.convert(buffer))
+            pipe.yield(AnalyzerInput(buffer: converted))
+        }
+        pipe.finish()
+        var gate = VoiceGate(manual: false)
+        let start = ContinuousClock.now
+        try await speech.run(stream) { text, final in gate.receive(text, final: final) }
+        print("Replay", clip.lastPathComponent, gate.command ?? "ignored", start.duration(to: .now))
+        if clip.lastPathComponent.hasPrefix("ignore") { #expect(gate.command == nil) }
+        else { #expect(gate.command.map(SpokenAction.init) == .sessions) }
+    }
+}
