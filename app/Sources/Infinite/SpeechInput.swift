@@ -198,7 +198,8 @@ final class SpeechConverter: @unchecked Sendable {
 /// Fixed local vocabulary. No contacts, window titles or per-user history.
 enum SpeechVocabulary {
     static let terms = ["pull request", "pull requests", "GitHub", "SwiftUI", "Xcode", "ChatGPT",
-                        "open the notch", "show my sessions", "new Infinite", "switch to Infinite", "pull out"]
+                        "open Chrome", "open the notch", "show my sessions", "show me my sessions",
+                        "new Infinite", "switch to Infinite", "pull out"]
 }
 
 @available(macOS 26, *)
