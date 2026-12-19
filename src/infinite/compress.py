@@ -1,7 +1,7 @@
 """Lossy-but-safe compression of command output before it reaches a model.
 
-Every transform preserves the information a model acts on (errors, final state, counts) and drops
-what it never needs (colour codes, progress redraws, repeated lines, the middle of huge logs).
+Prioritize errors, final state and counts over colour codes, progress redraws and repetitive logs.
+The budget is measured by the configured token estimator.
 """
 from __future__ import annotations
 
@@ -15,8 +15,8 @@ DIGITS_RE = re.compile(r"\d+")
 HEX_RE = re.compile(r"\b[0-9a-f]{7,}\b")
 SALIENT_RE = re.compile(
     r"error|exception|traceback|fatal|fail|panic|denied|not found|no such|undefined|"
-    r"warning|assert|refused|timeout|cannot|can't|invalid|E\d{3,}|^\s*at\s|^\s*File \"",
-    re.I,
+    r"warning|assert|refused|timeout|cannot|can't|invalid|e\d{3,}|^\s*at\s|^\s*file \"|"
+    r"(?:http(?:/[\d.]+)?|status)[:= ]+[45]\d\d\b",
 )
 
 # Environment that makes CLIs emit less noise. Applied to every shell the runtime starts.
@@ -49,7 +49,7 @@ QUIET_ENV = {
 
 
 def strip_ansi(s: str) -> str:
-    return ANSI_RE.sub("", s)
+    return ANSI_RE.sub("", s) if "\x1b" in s else s
 
 
 def resolve_cr(s: str) -> str:
@@ -59,8 +59,7 @@ def resolve_cr(s: str) -> str:
     out = []
     for line in s.split("\n"):
         if "\r" in line:
-            parts = [p for p in line.rstrip("\r").split("\r")]
-            line = parts[-1] if parts else ""
+            line = line.rstrip("\r").rpartition("\r")[2]
         out.append(line)
     return "\n".join(out)
 
@@ -75,16 +74,26 @@ def collapse_runs(lines: list[str], min_run: int = 3) -> list[str]:
     i, n = 0, len(lines)
     while i < n:
         j = i + 1
-        shape = _shape(lines[i])
-        progress = lines[i].startswith(("Downloading ", "Uploading "))
-        while j < n and (lines[j] == lines[i] or (progress and _shape(lines[j]) == shape)):
+        first = lines[i]
+        # Shape matching is expensive and could discard changing status
+        # codes. Only use it for non-diagnostic transfer progress.
+        shape = None
+        if first.startswith(("Downloading ", "Uploading ")) and not SALIENT_RE.search(first.lower()):
+            shape = _shape(first)
+        identical = True
+        while j < n:
+            other = lines[j]
+            if other != first:
+                if not shape or SALIENT_RE.search(other.lower()) or _shape(other) != shape:
+                    break
+                identical = False
             j += 1
         run = j - i
-        if run >= min_run and shape:
-            if all(lines[k] == lines[i] for k in range(i, j)):
-                out.append(f"{lines[i]}  [×{run}]")
+        if run >= min_run and first.strip():
+            if identical:
+                out.append(f"{first}  [×{run}]")
             else:
-                out.append(lines[i])
+                out.append(first)
                 out.append(f"  … {run - 2} similar lines …")
                 out.append(lines[j - 1])
         elif run >= min_run:  # run of blank lines
@@ -98,48 +107,86 @@ def collapse_runs(lines: list[str], min_run: int = 3) -> list[str]:
 def clip_line(line: str, max_chars: int) -> str:
     if len(line) <= max_chars:
         return line
+    if max_chars <= 0:
+        return ""
+    if max_chars < 28:
+        return line[:max_chars - 1] + "…"
+    # Include both ends, even when a tiny budget leaves only a few characters.
     keep = max_chars - 24
-    return f"{line[: keep // 2 + keep // 4]} …[+{len(line) - keep} chars]… {line[-(keep // 4):]}"
+    tail = max(1, keep // 4)
+    return f"{line[:keep-tail]} …[+{len(line) - keep} chars]… {line[-tail:]}"
+
+
+def _fit_line(line: str, limit: int) -> str:
+    """Bound even a minified line, without splitting encoded Unicode."""
+    if limit <= 0:
+        return ""
+    if tokens.count(line) <= limit:
+        return line
+    lo, hi = 0, len(line)
+    while lo + 1 < hi:
+        mid = (lo + hi) // 2
+        if tokens.count(clip_line(line, mid)) <= limit:
+            lo = mid
+        else:
+            hi = mid
+    return clip_line(line, lo)
 
 
 def head_tail(lines: list[str], budget: int, salient_cap: int = 12) -> list[str]:
-    """Fit lines into a token budget: keep head + tail, plus salient lines from the middle."""
-    total = sum(tokens.count(l) + 1 for l in lines)
-    if total <= budget:
+    """Reserve space for ends, then include affordable diagnostics and omission counts."""
+    if not lines or budget <= 0:
+        return []
+    text = "\n".join(lines)
+    if tokens.count(text) <= budget:
         return lines
-    head_b, tail_b = int(budget * 0.35), int(budget * 0.45)
-    mid_b = budget - head_b - tail_b
-    h, used = 0, 0
-    while h < len(lines) and used + tokens.count(lines[h]) + 1 <= head_b:
-        used += tokens.count(lines[h]) + 1
-        h += 1
-    t, used = len(lines), 0
-    while t > h and used + tokens.count(lines[t - 1]) + 1 <= tail_b:
-        t -= 1
-        used += tokens.count(lines[t]) + 1
-    middle = lines[h:t]
-    picked: list[tuple[int, str]] = []
-    used = 0
-    for idx, line in enumerate(middle):
-        if len(picked) >= salient_cap:
-            break
-        if SALIENT_RE.search(line):
-            c = tokens.count(line) + 1
-            if used + c > mid_b:
+    if len(lines) == 1 or budget < 16:
+        return [_fit_line(text, budget)]
+
+    def edge(rows, limit):
+        kept = []
+        for row in rows:
+            cost = tokens.count(row) + 1
+            if cost > limit:
+                if not kept:
+                    kept.append(_fit_line(row, limit - 1))
                 break
-            picked.append((idx, line))
-            used += c
-    out = lines[:h]
-    cursor = 0
-    for idx, line in picked:
+            kept.append(row)
+            limit -= cost
+        return kept
+
+    head = edge(lines, int(budget * 0.35))
+    tail = edge(reversed(lines), int(budget * 0.40))
+    start, end = len(head), len(lines) - len(tail)
+    middle = []
+    available = budget - tokens.count("\n".join(head + tail)) - 1
+    cursor = start
+    # Account for the omission marker before each diagnostic and at the end.
+    # A long traceback must not suppress a short error that follows it.
+    marker_cost = tokens.count(f"… {len(lines)} lines elided …") + 1
+    for idx in range(start, end):
+        if salient_cap <= 0 or available <= marker_cost:
+            break
+        line = lines[idx]
+        if not SALIENT_RE.search(line.lower()):
+            continue
+        cost = tokens.count(line) + 1 + (marker_cost if idx > cursor else 0)
+        if cost + marker_cost > available:
+            continue
         if idx > cursor:
-            out.append(f"  … {idx - cursor} lines elided …")
-        out.append(line)
+            middle.append(f"… {idx-cursor} lines elided …")
+        middle.append(line)
         cursor = idx + 1
-    if len(middle) > cursor:
-        out.append(f"  … {len(middle) - cursor} lines elided …")
-    out.extend(lines[t:])
-    return out
+        available -= cost
+        salient_cap -= 1
+    if cursor < end:
+        middle.append(f"… {end-cursor} lines elided …" if available >= marker_cost else "…")
+    result = head + middle + tail[::-1]
+    # Token boundaries can change when rows are joined.
+    combined = "\n".join(result)
+    if tokens.count(combined) > budget:
+        return [_fit_line(combined, budget)]
+    return result
 
 
 def outline_json(value, max_items: int = 5, max_str: int = 120, depth: int = 0, max_depth: int = 6):
@@ -152,9 +199,14 @@ def outline_json(value, max_items: int = 5, max_str: int = 120, depth: int = 0, 
     if isinstance(value, dict):
         return {k: outline_json(v, max_items, max_str, depth + 1, max_depth) for k, v in value.items()}
     if isinstance(value, list):
-        items = [outline_json(v, max_items, max_str, depth + 1, max_depth) for v in value[:max_items]]
+        # Include the last record when sampling, e.g. a job's final status.
+        sample_tail = len(value) > max_items >= 2
+        stop = max_items - 1 if sample_tail else max_items
+        items = [outline_json(v, max_items, max_str, depth + 1, max_depth) for v in value[:stop]]
         if len(value) > max_items:
             items.append(f"…+{len(value) - max_items} more")
+        if sample_tail:
+            items.append(outline_json(value[-1], max_items, max_str, depth + 1, max_depth))
         return items
     if isinstance(value, str) and len(value) > max_str:
         return value[:max_str] + f"…[+{len(value) - max_str}]"
@@ -181,18 +233,20 @@ def _maybe_json(text: str, budget: int) -> str | None:
 
 def compress(text: str, budget: int = 1200, max_line: int = 400) -> str:
     """Full pipeline. `budget` is the token ceiling for the returned text."""
-    if not text:
+    if not text or budget <= 0 or max_line <= 0:
         return ""
     text = resolve_cr(strip_ansi(text)).replace("\t", "    ")
     js = _maybe_json(text, budget)
     if js is not None:
         return js
     lines = [l.rstrip() for l in text.split("\n")]
+    start = 0
+    while start < len(lines) and not lines[start]:
+        start += 1
     while lines and not lines[-1]:
         lines.pop()
-    while lines and not lines[0]:
-        lines.pop(0)
-    lines = [clip_line(l, max_line) for l in lines]
-    lines = collapse_runs(lines)
+    # Compare original rows before clipping. Distinct long lines can have
+    # identical visible prefixes and suffixes after clipping.
+    lines = [clip_line(l, max_line) for l in collapse_runs(lines[start:])]
     lines = head_tail(lines, budget)
     return "\n".join(lines)
