@@ -165,3 +165,43 @@ func settingsRenderAllPages() async throws {
         }
     }
 }
+
+/// The hosted SwiftUI label alone cannot detect a duplicate native submenu.
+@MainActor @Test func settingsShowDirectVoiceChoices() async throws {
+    _ = NSApplication.shared
+    let name = UUID().uuidString
+    let store = try #require(UserDefaults(suiteName: name))
+    defer { store.removePersistentDomain(forName: name) }
+    let voice = Voice(defaults: store) { SettingsInput() }
+    defer { voice.shutdown() }
+    let settings = SettingsView(model: AppModel(), drafts: Drafts(), voice: voice)
+    let window = NSWindow(contentRect: CGRect(origin: .zero, size: SettingsController.defaultSize),
+                          styleMask: [.borderless], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    let host = NSHostingView(rootView: settings.defaultAppStorage(store))
+    host.sizingOptions = []
+    window.contentView = host
+    host.layoutSubtreeIfNeeded()
+    try await Task.sleep(for: .milliseconds(100))
+    host.layoutSubtreeIfNeeded()
+    func controls(_ view: NSView) -> [NSPopUpButton] {
+        if let menu = view as? NSPopUpButton { return [menu] }
+        return view.subviews.flatMap(controls)
+    }
+    let menus = controls(host)
+    let timing = try #require(menus.first { $0.itemTitles == Voice.Endpoint.allCases.map(\.rawValue) })
+    let recognition = try #require(menus.first { $0.itemTitles == Voice.Recognition.allCases.map(\.rawValue) })
+    for menu in [timing, recognition] {
+        #expect(menu.isEnabled && !menu.pullsDown)
+        #expect(menu.itemArray.allSatisfy { !$0.hasSubmenu && $0.isEnabled })
+    }
+    #expect(timing.titleOfSelectedItem == Voice.Endpoint.automatic.rawValue)
+    timing.selectItem(withTitle: Voice.Endpoint.pause.rawValue)
+    #expect(timing.sendAction(timing.action, to: timing.target))
+    #expect(voice.endpoint == .pause)
+    #expect(store.string(forKey: "speechEndpoint") == Voice.Endpoint.pause.rawValue)
+    recognition.selectItem(withTitle: Voice.Recognition.transcription.rawValue)
+    #expect(recognition.sendAction(recognition.action, to: recognition.target))
+    #expect(voice.recognition == .transcription)
+}

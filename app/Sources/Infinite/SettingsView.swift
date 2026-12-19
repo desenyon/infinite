@@ -296,18 +296,16 @@ struct SettingsView: View {
             }
             RowDivider()
             Row(title: "Send requests", detail: endpointHelp(voice.endpoint)) {
-                SettingsMenu(title: "Send requests", value: voice.endpoint.rawValue) {
-                    Picker("Send requests", selection: Binding(get: { voice.endpoint }, set: { voice.endpoint = $0 })) {
-                        ForEach(Voice.Endpoint.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }.labelsHidden()
+                SettingsMenu(title: "Send requests", selected: voice.endpoint,
+                             values: Voice.Endpoint.allCases, label: \.rawValue) {
+                    voice.endpoint = $0
                 }.disabled(voice.active)
             }
             RowDivider()
             Row(title: "Recognition", detail: voice.recognition == .dictation ? "Short English requests" : "Longer English requests") {
-                SettingsMenu(title: "Recognition", value: voice.recognition.rawValue) {
-                    Picker("Recognition", selection: Binding(get: { voice.recognition }, set: { voice.recognition = $0 })) {
-                        ForEach(Voice.Recognition.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }.labelsHidden()
+                SettingsMenu(title: "Recognition", selected: voice.recognition,
+                             values: Voice.Recognition.allCases, label: \.rawValue) {
+                    voice.recognition = $0
                 }.disabled(voice.active || voice.preparing)
             }
             if let notice = voice.notice {
@@ -343,12 +341,12 @@ struct SettingsView: View {
         SettingsGroup(title: "Connections", footer: "ChatGPT uses your subscription. OpenRouter spends account credits.") {
             if let selected = model.selectedProvider {
                 Row(title: "Current provider", detail: selected.id == "demo" ? "Demo runs a scripted task" : "For tasks that need a model") {
-                    SettingsMenu(title: "Current provider", value: selected.label) {
-                        Picker("Current provider", selection: Binding(get: { selected.id }, set: { model.provider = $0 })) {
-                            ForEach(model.providers.filter { $0.ready || $0.id == selected.id }) { provider in
-                                Text(provider.label).tag(provider.id).disabled(!provider.ready)
-                            }
-                        }.labelsHidden()
+                    let providers = model.providers.filter { $0.ready || $0.id == selected.id }
+                    SettingsMenu(title: "Current provider", selected: selected.id,
+                                 values: providers.map(\.id),
+                                 label: { id in providers.first(where: { $0.id == id })?.label ?? id },
+                                 unavailable: Set(providers.filter { !$0.ready }.map(\.id))) {
+                        model.provider = $0
                     }.disabled(model.isRunning || model.loginPending != nil)
                 }
                 RowDivider()
@@ -379,15 +377,15 @@ struct SettingsView: View {
 
     private var chatGPTModel: some View {
         Row(title: "ChatGPT model", detail: "Available on this account") {
-            SettingsMenu(title: "ChatGPT model", value: drafts.model["chatgpt"].flatMap { model.modelChoices[$0] } ?? "Automatic") {
-                ForEach(["auto"] + model.modelChoices.keys.filter { $0 != "auto" }.sorted(), id: \.self) { id in
-                    Button(model.modelChoices[id] ?? "Automatic") {
-                        drafts.model["chatgpt"] = id
-                        UserDefaults.standard.set(id, forKey: "model.chatgpt")
-                        model.sessionActive = false
-                        model.send(["type": "providers"])
-                    }
-                }
+            let choices = model.modelChoices
+            let current = (drafts.model["chatgpt"] ?? "").trimmingCharacters(in: .whitespaces)
+            SettingsMenu(title: "ChatGPT model", selected: choices[current] == nil ? "auto" : current,
+                         values: ["auto"] + choices.keys.filter { $0 != "auto" }.sorted(),
+                         label: { choices[$0] ?? "Automatic" }) { id in
+                drafts.model["chatgpt"] = id
+                UserDefaults.standard.set(id, forKey: "model.chatgpt")
+                model.sessionActive = false
+                model.send(["type": "providers"])
             }.disabled(model.isRunning)
         }
     }
@@ -476,20 +474,71 @@ struct SettingsView: View {
 
 // MARK: - Building blocks
 
-private struct SettingsMenu<Content: View>: View {
+/// Let AppKit own one checked menu. Nesting a SwiftUI picker in a menu
+/// produces a redundant submenu on some macOS versions.
+private struct SettingsMenu<Value: Hashable>: View {
     let title: String
-    let value: String
-    @ViewBuilder var content: () -> Content
+    let selected: Value
+    let values: [Value]
+    let label: (Value) -> String
+    var unavailable: Set<Value> = []
+    let select: (Value) -> Void
     @Environment(\.compactSettings) private var compact
 
     var body: some View {
-        Menu(content: content) { Text(value).lineLimit(1).truncationMode(.middle) }
-            .menuStyle(.borderlessButton)
-            .font(.system(size: 12.5))
-            .padding(.horizontal, 9).frame(width: compact ? 148 : 164, height: 29)
+        PreferencePopUp(menu: self)
+            .padding(.horizontal, 7).frame(width: compact ? 148 : 164, height: 29)
             .background(Color(hex: 0x272729), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Theme.hair, lineWidth: 0.8))
-            .accessibilityLabel(title).accessibilityValue(value).help(value)
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Theme.hair, lineWidth: 0.8)
+                .allowsHitTesting(false))
+    }
+}
+
+private struct PreferencePopUp<Value: Hashable>: NSViewRepresentable {
+    let menu: SettingsMenu<Value>
+
+    final class Coordinator: NSObject {
+        var menu: SettingsMenu<Value>
+        init(_ menu: SettingsMenu<Value>) { self.menu = menu }
+
+        @MainActor @objc func choose(_ control: NSPopUpButton) {
+            let index = control.indexOfSelectedItem
+            guard menu.values.indices.contains(index) else { return }
+            let choice = menu.values[index]
+            if choice != menu.selected && !menu.unavailable.contains(choice) { menu.select(choice) }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(menu) }
+
+    func makeNSView(context: Context) -> NSPopUpButton {
+        let control = NSPopUpButton(frame: .zero, pullsDown: false)
+        control.isBordered = false
+        control.font = .systemFont(ofSize: 12.5)
+        control.lineBreakMode = .byTruncatingMiddle
+        control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        control.autoenablesItems = false
+        control.target = context.coordinator
+        control.action = #selector(Coordinator.choose(_:))
+        return control
+    }
+
+    func updateNSView(_ control: NSPopUpButton, context: Context) {
+        context.coordinator.menu = menu
+        let titles = menu.values.map(menu.label)
+        if titles != control.itemTitles {
+            control.removeAllItems()
+            for title in titles {
+                control.menu?.addItem(withTitle: title, action: nil, keyEquivalent: "")
+            }
+        }
+        for (index, value) in menu.values.enumerated() {
+            control.item(at: index)?.isEnabled = !menu.unavailable.contains(value)
+        }
+        control.selectItem(at: menu.values.firstIndex(of: menu.selected) ?? -1)
+        control.setAccessibilityLabel(menu.title)
+        control.toolTip = menu.label(menu.selected)
+        control.isEnabled = context.environment.isEnabled
     }
 }
 
