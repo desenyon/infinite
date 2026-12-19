@@ -7,12 +7,24 @@ enum Main {
     @MainActor static let delegate = AppDelegate()
 
     static func main() {
+        let owner: InstanceLock
+        do {
+            guard let lock = try InstanceLock.acquire() else {
+                fputs("Infinite is already running. Use New Infinite for another session.\n", stderr)
+                if CommandLine.arguments.contains("--run") { exit(EX_TEMPFAIL) }
+                return
+            }
+            owner = lock
+        } catch {
+            fputs("Cannot acquire Infinite's application lock: \(error)\n", stderr)
+            exit(EX_CANTCREAT)
+        }
         let app = NSApplication.shared
         MainActor.assumeIsolated {
             app.delegate = delegate
         }
         app.setActivationPolicy(.accessory)
-        app.run()
+        withExtendedLifetime(owner) { app.run() }
     }
 }
 

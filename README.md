@@ -47,7 +47,7 @@ Click the minimize icon in a row, choose the items and confirm. **Apps** hides a
 
 Only the selected, unparked session can start desktop-dependent commands. File operations, model requests and isolated headless browser work can continue in the background. Desktop commands wait locally. Already running actions can finish. This does not create a separate desktop or guarantee every app will keep running when hidden. The cursor remains off by default.
 
-To install an update, quit Infinite and run `bash app/build.sh --install`. The previous bundle moves to `~/Library/Application Support/Infinite/Previous Builds/`. Open `~/Applications/Infinite.app` and use **Settings → Voice → Show in Finder** to identify the running copy. Use **Grant** beside Microphone or Accessibility. Choose Infinite under **System Settings → Privacy & Security → Accessibility**. If needed, add the correct app with **+**. A new ad hoc build may require reauthorization.
+To install an update, quit Infinite and run `bash app/build.sh --install`. Each successful build replaces the previous development bundle. After installation, `app/build/Infinite.app` links to the installed copy. Reserve `app/build/backlog/` for published releases only. Open `~/Applications/Infinite.app` and use **Settings → Voice → Show in Finder** to identify the running copy. Use **Grant** beside Microphone or Accessibility. Choose Infinite under **System Settings → Privacy & Security → Accessibility**. If needed, add the correct app with **+**. A new ad hoc build may require reauthorization.
 
 [Notch preview and verification](docs/audit/notch.md) · [Implementation plan](docs/superpowers/plans/2026-12-18-notch.md)
 
