@@ -72,6 +72,8 @@ struct ActionRow: Identifiable, Equatable {
     let command: String
     var state: State = .running
     var text = ""
+    var verified = false
+    var route = ""
     var tokens = 0
     var raw = 0
 
@@ -172,7 +174,7 @@ final class AppModel {
     var listening = false
     var micLevel: Double = 0
     var provider: String = UserDefaults.standard.string(forKey: "provider") ?? "" {
-        didSet { UserDefaults.standard.set(provider, forKey: "provider") }
+        didSet { if oldValue != provider { sessionActive = false }; UserDefaults.standard.set(provider, forKey: "provider") }
     }
     var mode: String = UserDefaults.standard.string(forKey: "mode") ?? "auto" {
         didSet { UserDefaults.standard.set(mode, forKey: "mode") }
@@ -185,6 +187,14 @@ final class AppModel {
     var refused: [String: String] = [:]
     /// Label of the account whose browser sign-in is in progress.
     var loginPending: String?
+    var accountError = ""
+    var modelChoices: [String: String] = [:]
+    var runProvider = ""
+    var estimated = false
+    var receipt: Receipt {
+        Receipt(provider: runProvider, steps: steps.filter { !$0.replay }.count,
+                verified: steps.flatMap(\.actions).filter(\.verified).count, estimated: estimated)
+    }
 
     // run
     var phase: Phase = .idle
@@ -258,10 +268,7 @@ final class AppModel {
     }
 
     var defaultProvider: String {
-        for id in ["anthropic", "chatgpt", "openai", "openrouter", "github", "ollama", "lmstudio", "vllm"] {
-            if providers.first(where: { $0.id == id })?.ready == true { return id }
-        }
-        return "demo"
+        providers.contains(where: { $0.id == "native" && $0.ready }) ? "native" : "demo"
     }
 
     /// The live "typing" line: the command the model is writing right now, before it runs.
@@ -305,7 +312,7 @@ final class AppModel {
         let follow = canFollowUp && !task.isEmpty
         if follow {
             previous.append(PastTurn(id: turn, task: runTask, answer: answer, status: status,
-                                     calls: steps.filter { !$0.replay }.count, tokens: totals.prompt + totals.output,
+                                     calls: receipt.calls, tokens: totals.prompt + totals.output,
                                      cachedShare: totals.cachedShare))
             turn += 1
         } else {
@@ -327,15 +334,15 @@ final class AppModel {
     private func message(_ type: String) -> JSON {
         let pid = selectedProvider?.id ?? "demo"
         var msg: JSON = ["type": type, "provider": pid, "mode": mode, "cwd": workdir, "cache_ttl": "5m"]
-        if contextPID > 0 && pid != "demo" { msg["context_pid"] = Int(contextPID) }
+        if UserDefaults.standard.bool(forKey: "shareWindow") && contextPID > 0 && pid != "demo" && pid != "native" { msg["context_pid"] = Int(contextPID) }
         if pid == "demo", let pace = demoPace { msg["pace"] = pace }
-        if pid != "demo", let key = Keychain.get(pid) { msg["api_key"] = key }
+        if Keychain.providers.contains(pid), let key = Keychain.get(pid) { msg["api_key"] = key }
         if let m = UserDefaults.standard.string(forKey: "model.\(pid)"), !m.isEmpty { msg["model"] = m }
-        if pid != "demo", let strong = UserDefaults.standard.string(forKey: "cascade.\(pid)"), !strong.isEmpty {
+        if !["demo", "native", "chatgpt"].contains(pid), let strong = UserDefaults.standard.string(forKey: "cascade.\(pid)"), !strong.isEmpty {
             msg["cascade"] = strong
         }
         let cap = UserDefaults.standard.double(forKey: "maxCost")
-        if cap > 0 { msg["max_cost"] = cap }
+        if cap > 0 && pid != "chatgpt" && pid != "native" && pid != "demo" { msg["max_cost"] = cap }
         return msg
     }
 
@@ -383,6 +390,7 @@ final class AppModel {
     }
 
     private func reset() {
+        runProvider = ""; estimated = false
         runTask = ""; runID = ""; runModel = ""; steps = []; streaming = ""; approvals = []; question = nil
         reply = ""; status = ""; answer = ""; totals = Usage(); cost = nil; keptRaw = 0; keptSent = 0
         savedMacro = ""; replayed = false; startedAt = nil; finishedAt = nil; currentAction = ""
@@ -410,17 +418,28 @@ final class AppModel {
                             connected: $0.bool("connected"), who: $0.str("who"))
             }
             refused = (m["refused"] as? [String: String]) ?? [:]
+            if accounts.contains(where: { $0.id == "chatgpt" && $0.connected }) {
+                send(["type": "models"])
+            } else { modelChoices = [:] }
+        case "models":
+            guard accounts.contains(where: { $0.id == "chatgpt" && $0.connected }) else { return }
+            modelChoices = [:]
+            for row in (m["choices"] as? [JSON]) ?? [] { modelChoices[row.str("id")] = row.str("label") }
+            accountError = m.str("error")
         case "login_url":
             if let url = URL(string: m.str("url")) { NSWorkspace.shared.open(url) }
         case "login_done":
             loginPending = nil
+            accountError = m.str("error")
+            sessionActive = false
             if m.bool("ok") {
                 let id = m.str("account")
-                if provider.isEmpty || selectedProvider?.ready != true { provider = id }
+                if !m.bool("disconnect") { provider = id } else if provider == id { provider = "native" }
             } else {
                 error = m.str("error")
             }
         case "start":
+            runProvider = m.str("provider")
             runID = m.str("run"); runModel = m.str("model")
             phase = .running
         case "macro":
@@ -448,6 +467,10 @@ final class AppModel {
             steps[i].actions.append(ActionRow(id: "\(steps[i].id)-\(idx)", index: idx, command: m.str("command")))
             currentAction = steps[i].actions.last?.title ?? ""
             bump()
+        case "route":
+            if let i = steps.indices.last, let j = steps[i].actions.indices.last {
+                steps[i].actions[j].route = m.str("route")
+            }
         case "result", "replay":
             guard let i = steps.indices.last,
                   let j = steps[i].actions.lastIndex(where: { $0.index == m.int("index") }) else { return }
@@ -455,6 +478,7 @@ final class AppModel {
             let tok = m["tokens"] == nil ? Tokens.estimate(m.str("text")) : m.int("tokens")
             let raw = max(m.int("raw_tokens"), tok)
             steps[i].actions[j].state = ok ? .ok : .failed
+            steps[i].actions[j].verified = m.bool("verified")
             steps[i].actions[j].text = m.str("text")
             steps[i].actions[j].tokens = tok
             steps[i].actions[j].raw = raw
@@ -510,6 +534,8 @@ final class AppModel {
         case "macro_saved":
             savedMacro = m.str("name")
         case "finish":
+            estimated = m.obj("usage").bool("estimated")
+            if runProvider == "native", !steps.isEmpty { steps[0].finished = true }
             status = m.str("status")
             answer = m.str("answer")
             if m["usage"] != nil { totals = Usage(m.obj("usage")) }
@@ -563,13 +589,15 @@ final class AppModel {
         if provider.isEmpty || !providers.contains(where: { $0.id == provider }) { provider = defaultProvider }
     }
 
-    func connect(_ account: String) {
+    func connect(_ account: String, new: Bool = false) {
+        accountError = ""
         loginPending = accounts.first { $0.id == account }?.label ?? account.capitalized
         error = nil
-        send(["type": "login", "account": account])
+        send(["type": "login", "account": account, "new": new])
     }
 
     func disconnect(_ account: String) {
+        loginPending = accounts.first { $0.id == account }?.label
         send(["type": "logout", "account": account])
     }
 

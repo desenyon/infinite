@@ -263,9 +263,9 @@ private struct IdleView: View {
 
     private let ideas: [(String, String)] = [
         ("play", "Run the demo"),
-        ("folder", "Tidy my Desktop"),
-        ("arrow.down.circle", "Largest files in Downloads"),
-        ("note.text", "New note from my clipboard"),
+        ("folder", "list files ~/Desktop"),
+        ("arrow.down.circle", "list files ~/Downloads"),
+        ("note.text", "find notes ideas"),
     ]
 
     var body: some View {
@@ -522,7 +522,12 @@ private struct StepView: View {
                     Text("0 model tokens").font(.system(size: 11)).foregroundStyle(Theme.cached)
                     Spacer()
                 } else {
-                    StepMeta(step: step)
+                    if model.runProvider == "native" {
+                        Text("On device · no model call").font(.system(size: 11.5)).foregroundStyle(Theme.dim)
+                        Spacer()
+                    } else {
+                        StepMeta(step: step)
+                    }
                 }
             }
             VStack(alignment: .leading, spacing: 0) {
@@ -629,6 +634,13 @@ private struct ActionView: View {
                         .shimmer(action.state == .running)
                     Spacer(minLength: 10)
                     if action.state != .running {
+                        if !action.route.isEmpty {
+                            Text(action.route).font(Theme.mono(10)).foregroundStyle(Theme.dim)
+                        }
+                        if action.verified {
+                            Label("Verified", systemImage: "checkmark.seal")
+                                .font(.system(size: 10.5)).foregroundStyle(Theme.ok)
+                        }
                         if action.saved >= 0.25 {
                             Text("−" + Fmt.saved(action.saved))
                                 .font(.system(size: 10.5, weight: .medium)).monospacedDigit().foregroundStyle(Theme.cached.opacity(0.85))
@@ -682,7 +694,7 @@ private struct ApprovalCard: View {
                 .font(Theme.mono(12))
                 .foregroundStyle(Theme.text)
                 .textSelection(.enabled)
-                .lineLimit(8)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(10)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.black.opacity(0.5)))
@@ -705,6 +717,9 @@ private struct ApprovalCard: View {
 
     private var title: String {
         switch approval.reason {
+        case "pointer": return "Last resort · allow one pointer click?"
+        case "foreground": return "Allow control of the foreground app?"
+        case "object": return "Review this change"
         case "risky": return "Matches the risky-command policy"
         case "policy": return "Your policy asks before this"
         default: return "Allow this step?"
@@ -748,6 +763,13 @@ private struct FinalCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(model.receipt.billing)
+                Text("·")
+                Text(model.receipt.evidence).foregroundStyle(model.receipt.verified > 0 ? Theme.ok : Theme.dim)
+                if model.estimated { Text("· Usage estimated") }
+            }
+            .font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.dim)
             if !model.answer.isEmpty {
                 Text(model.answer)
                     .font(.system(size: 13.5))
@@ -762,12 +784,14 @@ private struct FinalCard: View {
                     Stat(value: fa < 1 ? "\(Int(fa * 1000)) ms" : Fmt.secs(fa), label: "to first action")
                 }
                 Stat(value: Fmt.secs(model.elapsed), label: "total")
-                let calls = model.steps.filter { !$0.replay }.count
+                let calls = model.receipt.calls
                 Stat(value: "\(calls)", label: calls == 1 ? "model call" : "model calls")
-                Stat(value: Fmt.tok(model.totals.prompt), label: "prompt")
+                if calls > 0 {
+                    Stat(value: Fmt.tok(model.totals.prompt), label: "prompt")
                 Stat(value: Fmt.pct(model.totals.cachedShare), label: "cached", color: Theme.cached)
                 if model.kept > 0 { Stat(value: Fmt.tok(model.kept), label: "kept out", color: Theme.cached) }
-                Stat(value: Fmt.cost(model.cost), label: "cost")
+                }
+                if let cost = model.cost { Stat(value: Fmt.cost(cost), label: "est. cost") }
                 Spacer(minLength: 4)
                 VStack(alignment: .trailing, spacing: 6) {
                     Button("New") { model.clearRun() }.buttonStyle(GlassButtonStyle())
@@ -855,7 +879,7 @@ private struct ProviderMenu: View {
         } label: {
             HStack(spacing: 7) {
                 PulseDot(color: dotColor, live: model.isRunning)
-                Text(model.selectedProvider.map { "\($0.label) · \(Fmt.model($0.model))" } ?? "Choose a model")
+                Text(model.selectedProvider.map { $0.id == "native" ? "Native · no model" : "\($0.label) · \(Fmt.model($0.model))" } ?? "Choose a model")
                     .font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.dim).lineLimit(1)
                 Image(systemName: "chevron.up.chevron.down").font(.system(size: 7.5, weight: .bold)).foregroundStyle(Theme.faint)
             }

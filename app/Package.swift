@@ -13,5 +13,6 @@ let package = Package(
                 .linkedFramework("ApplicationServices"),
             ]
         ),
+        .testTarget(name: "InfiniteTests", dependencies: ["Infinite"]),
     ]
 )

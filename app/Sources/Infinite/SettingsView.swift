@@ -33,7 +33,7 @@ final class SettingsController {
 @MainActor
 @Observable
 final class Drafts {
-    static let ids = ["anthropic", "chatgpt", "openai", "openrouter", "github", "ollama", "lmstudio", "vllm"]
+    static let ids = ["anthropic", "chatgpt", "openai", "openrouter", "ollama", "lmstudio", "vllm"]
     var keys: [String: String] = [:]
     var saved: [String: Bool] = [:]
     var model: [String: String] = Dictionary(uniqueKeysWithValues: ids.map { ($0, UserDefaults.standard.string(forKey: "model.\($0)") ?? "") })
@@ -45,6 +45,7 @@ final class Drafts {
 }
 
 struct SettingsView: View {
+    @AppStorage("shareWindow") private var shareWindow = false
     let model: AppModel
     let drafts: Drafts
 
@@ -64,10 +65,27 @@ struct SettingsView: View {
                 }
                 .padding(.top, 8)
 
-                Group_(title: "Accounts", footer: "Use a plan you already pay for. Tokens stay on this Mac in ~/.infinite/auth.json and only ever go to the service that issued them.") {
+                Group_(title: "Accounts", footer: "ChatGPT uses your plan limits. OpenRouter spends credits. Connections use a private file on this Mac. Reconnect accounts from earlier versions.") {
                     ForEach(Array(model.accounts.enumerated()), id: \.element.id) { i, a in
                         if i > 0 { RowDivider() }
                         AccountRow(account: a, model: model)
+                    }
+                    if !model.accountError.isEmpty {
+                        Text(model.accountError).foregroundStyle(Theme.err).textSelection(.enabled).padding(12)
+                    }
+                    if !model.modelChoices.isEmpty {
+                        Row(title: "ChatGPT model", detail: "Available on this account") {
+                            Menu(drafts.model["chatgpt"].flatMap { model.modelChoices[$0] } ?? "Automatic") {
+                                ForEach(["auto"] + model.modelChoices.keys.sorted(), id: \.self) { id in
+                                    Button(model.modelChoices[id] ?? "Automatic") {
+                                        drafts.model["chatgpt"] = id
+                                        UserDefaults.standard.set(id, forKey: "model.chatgpt")
+                                        model.sessionActive = false
+                                        model.send(["type": "providers"])
+                                    }
+                                }
+                            }.frame(width: 180)
+                        }
                     }
                     if model.accounts.isEmpty {
                         Row(title: "Loading…", detail: nil) { Spinner(size: 12) }
@@ -94,19 +112,23 @@ struct SettingsView: View {
                     .font(.system(size: 10, weight: .semibold)).tracking(0.8).foregroundStyle(Theme.ghost)
                     .textCase(.uppercase)
                     .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 2)
-                    ForEach(model.providers.filter { $0.id != "demo" }) { p in
+                    ForEach(model.providers.filter { !["demo", "native", "chatgpt"].contains($0.id) }) { p in
                         ModelRow(p: p, drafts: drafts)
                     }
                     .padding(.bottom, 4)
                 }
 
                 Group_(title: "Agent", footer: "~/.infinite/policy.toml adds command rules, off-limits apps and per-run limits.") {
+                    Row(title: "Share active window", detail: "Include app context with model requests") {
+                        Toggle("", isOn: Binding(get: { shareWindow }, set: { shareWindow = $0 })).labelsHidden()
+                    }
+                    RowDivider()
                     Row(title: "Mode", detail: "Auto still asks for risky commands") {
                         Segmented(options: [("auto", "Auto"), ("confirm", "Confirm")],
                                   value: Binding(get: { model.mode }, set: { model.mode = $0 }))
                     }
                     RowDivider()
-                    Row(title: "Spend cap per run", detail: "Stops before the call that would cross it") {
+                    Row(title: "API budget per run", detail: "Estimated before each call. Excludes ChatGPT plans.") {
                         HStack(spacing: 4) {
                             Text("$").foregroundStyle(Theme.faint)
                             Field(text: Binding(get: { drafts.maxCost }, set: { v in
@@ -310,10 +332,14 @@ private struct AccountRow: View {
             } else if account.connected {
                 Button("Disconnect") { model.disconnect(account.id) }.buttonStyle(GlassButtonStyle()).transition(.opacity)
             } else {
+                if account.id == "chatgpt" {
+                    Button("Different account") { model.connect(account.id, new: true) }.buttonStyle(GlassButtonStyle())
+                }
                 Button("Connect") { model.connect(account.id) }.buttonStyle(GlassButtonStyle(prominent: true)).transition(.opacity)
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 11)
+        .disabled(model.isRunning || model.loginPending != nil)
         .animation(Theme.snappy, value: pending)
         .animation(Theme.snappy, value: account.connected)
     }

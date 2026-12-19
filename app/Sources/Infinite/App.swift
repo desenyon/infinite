@@ -31,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var heldForVoice = false
     private var restarts = 0
     private var dashboard: Process?
+    private var dashboardURL: URL?
     private var shellEnv: [String: String] = [:]
     private var iconTimer: Timer?
     private var quitting = false
@@ -223,7 +224,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openDashboard() {
         if let d = dashboard, d.isRunning {
-            NSWorkspace.shared.open(URL(string: "http://127.0.0.1:7878/")!)
+            if let url = dashboardURL { NSWorkspace.shared.open(url) }
             return
         }
         guard let bin = HostProcess.locate() else { return }
@@ -231,10 +232,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         p.executableURL = bin
         p.arguments = ["--state", NSString(string: "~/.infinite").expandingTildeInPath, "ui"]
         p.environment = ProcessInfo.processInfo.environment.merging(shellEnv) { _, n in n }
-        p.standardOutput = FileHandle.nullDevice
+        let pipe = Pipe()
+        p.standardOutput = pipe
         p.standardError = FileHandle.nullDevice
-        try? p.run()
-        dashboard = p
+        dashboardURL = nil
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            handle.readabilityHandler = nil
+            let fields = String(decoding: data, as: UTF8.self).split(separator: " ")
+            guard let field = fields.first(where: { $0.hasPrefix("http://127.0.0.1:") }),
+                  let url = URL(string: String(field)), url.host == "127.0.0.1" else { return }
+            DispatchQueue.main.async { self?.dashboardURL = url }
+        }
+        do { try p.run(); dashboard = p }
+        catch { model.error = error.localizedDescription }
     }
 
     // MARK: hotkey + voice

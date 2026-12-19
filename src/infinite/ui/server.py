@@ -30,10 +30,23 @@ class State:
         self.state_dir = state_dir
         self.runs_dir = os.path.join(state_dir, "runs")
         self.workdir = workdir
+        self.scan_lock = threading.Lock()
+        self.version = None
+        self.paths = set()
+        self.finished = set()
         self.token = secrets.token_urlsafe(18)
         self.procs: dict[int, subprocess.Popen] = {}
         self.cache: dict[str, tuple[float, int, dict]] = {}  # path -> (mtime, size, summary)
         os.makedirs(self.runs_dir, exist_ok=True)
+
+    def active(self):
+        # Directory mtime changes on creation. Completed ledgers are immutable.
+        with self.scan_lock:
+            version = os.stat(self.runs_dir).st_mtime_ns
+            if self.version != version:
+                self.paths = set(glob.glob(os.path.join(self.runs_dir, "*.jsonl")))
+                self.version = version
+            return self.paths - self.finished
 
     def runs(self, limit: int = 300) -> list[dict]:
         out = []
@@ -45,13 +58,16 @@ class State:
             else:
                 summary = summarize(load(path))
                 self.cache[path] = (st.st_mtime, st.st_size, summary)
+            if summary["status"] != "running":
+                with self.scan_lock:
+                    self.finished.add(path)
             out.append({"id": os.path.basename(path)[:-6], **summary})
         return out
 
     def spawn(self, args: list[str]) -> int:
-        log = open(os.path.join(self.state_dir, "ui-launch.log"), "a")
+        self.procs = {pid: p for pid, p in self.procs.items() if p.poll() is None}
         p = subprocess.Popen([sys.executable, "-m", "infinite.cli", "--state", self.state_dir, *args],
-                             cwd=self.workdir, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                             cwd=self.workdir, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                              start_new_session=True)
         self.procs[p.pid] = p
         return p.pid
@@ -118,6 +134,8 @@ def make_handler(state: State, port_ref: list[int]):
                 if not u.path.startswith("/api/"):
                     self._send(404, b"not found", "text/plain")
                 return
+            if u.path == "/api/jobs":
+                return self._json([pid for pid, p in list(state.procs.items()) if p.poll() is None])
             if u.path == "/api/runs":
                 return self._json(state.runs())
             if u.path.startswith("/api/runs/"):
@@ -146,7 +164,7 @@ def make_handler(state: State, port_ref: list[int]):
                 task = str(body.get("task", "")).strip()
                 if not task:
                     return self._json({"error": "task required"}, 400)
-                provider = str(body.get("provider") or "anthropic")
+                provider = str(body.get("provider") or "native")
                 if provider == "demo":
                     return self._json({"pid": state.spawn(["demo", "--plain"])})
                 args = ["run", "--plain", "-p", provider]
@@ -168,14 +186,23 @@ def make_handler(state: State, port_ref: list[int]):
             self.send_header("Connection", "keep-alive")
             self.end_headers()
             offsets: dict[str, int] = {}
-            for path in glob.glob(os.path.join(state.runs_dir, "*.jsonl")):
-                offsets[path] = os.path.getsize(path)  # only stream what happens from now on
+            initial = state.active()
+            for path in initial:
+                try:
+                    offsets[path] = os.path.getsize(path)
+                except FileNotFoundError:
+                    continue
+            self.wfile.write(b"event: sync\ndata: {}\n\n")
+            self.wfile.flush()
             last_ping = time.monotonic()
             try:
                 while True:
                     batch = []
-                    for path in glob.glob(os.path.join(state.runs_dir, "*.jsonl")):
-                        size = os.path.getsize(path)
+                    for path in state.active() | set(offsets):
+                        try:
+                            size = os.path.getsize(path)
+                        except FileNotFoundError:
+                            continue
                         off = offsets.get(path, 0)
                         if size <= off:
                             continue
@@ -187,7 +214,12 @@ def make_handler(state: State, port_ref: list[int]):
                         rid = os.path.basename(path)[:-6]
                         for line in complete.splitlines():
                             try:
-                                batch.append({"run": rid, "event": json.loads(line)})
+                                event = json.loads(line)
+                                batch.append({"run": rid, "event": event})
+                                if event.get("type") == "end":
+                                    with state.scan_lock:
+                                        state.finished.add(path)
+                                    offsets.pop(path, None)
                             except json.JSONDecodeError:
                                 pass
                     if batch:
@@ -198,7 +230,7 @@ def make_handler(state: State, port_ref: list[int]):
                         self.wfile.flush()
                         last_ping = time.monotonic()
                     time.sleep(0.2)
-            except (BrokenPipeError, ConnectionResetError):
+            except (BrokenPipeError, ConnectionResetError, FileNotFoundError):
                 return
 
     return H
@@ -219,7 +251,7 @@ def serve(state_dir: str, port: int = 7878, open_browser: bool = True, workdir: 
         raise SystemExit("no free port")
     httpd.daemon_threads = True
     url = f"http://127.0.0.1:{port_ref[0]}/"
-    print(f"infinite ui → {url}   (state {state_dir}; ctrl-c to stop)")
+    print(f"infinite ui → {url}   (state {state_dir}; ctrl-c to stop)", flush=True)
     if open_browser:
         threading.Timer(0.3, lambda: webbrowser.open(url)).start()
     try:

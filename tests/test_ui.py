@@ -63,3 +63,33 @@ def test_run_events_and_post_validation(server):
     assert [e["type"] for e in json.loads(body)] == ["start", "result", "step", "end"]
     assert req(port, "/api/run", state.token, method="POST", body={"task": ""})[0] == 400
     assert req(port, "/api/run", None, method="POST", body={"task": "x"})[0] == 401
+
+
+def test_dashboard_native_run_and_reconnect(server):
+    sync = pytest.importorskip("playwright.sync_api")
+    state, port = server
+    with sync.sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch()
+        except sync.Error as e:
+            if "Executable doesn't exist" in str(e):
+                pytest.skip("chromium not installed")
+            raise
+        page = browser.new_page()
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.set_default_timeout(5000)
+        page.goto(f"http://127.0.0.1:{port}")
+        page.locator("#conn.on").wait_for()
+        page.locator("#task").fill("count lines in sample.txt")
+        from pathlib import Path
+        Path(state.workdir, "sample.txt").write_text("one\ntwo")
+        page.locator("button[type=submit]").click()
+        page.locator("#ans", has_text="2 lines").wait_for()
+        assert "Verified" in page.locator("#tl").inner_text()
+        page.reload()
+        page.locator("#conn.on").wait_for()
+        page.get_by_text("count lines in sample.txt", exact=True).first.click()
+        page.locator("#ans", has_text="2 lines").wait_for()
+        assert not errors
+        browser.close()

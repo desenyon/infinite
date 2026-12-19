@@ -146,7 +146,7 @@ class Host:
                     info = auth.login_chatgpt(opener, new=True)
                 else:
                     info = auth.login(name, opener=opener)
-                self.send("login_done", account=name, ok=True, **info)
+                self.send("login_done", account=name, ok=True, disconnect=disconnect, **info)
             except BaseException as e:
                 self.send("login_done", account=name, ok=False, error=str(e))
             self.provider_cache.clear()

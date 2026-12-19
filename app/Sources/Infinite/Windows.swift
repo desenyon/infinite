@@ -298,7 +298,9 @@ struct HUDView: View {
     private var headline: String {
         if model.question != nil { return "Needs your answer" }
         if !model.approvals.isEmpty { return "Waiting for your approval" }
+        if model.phase == .finished && model.receipt.verified > 0 { return model.receipt.evidence }
         if model.phase == .finished { return model.status == "done" ? "Done" : model.status == "interrupted" ? "Stopped" : "Stopped: \(model.status)" }
+        if model.runProvider == "native" { return "On device · " + model.runTask }
         if model.replayed && model.currentStep == 0 { return "Replaying trajectory · 0 tokens" }
         return "Step \(max(1, model.currentStep)) · \(model.runTask)"
     }

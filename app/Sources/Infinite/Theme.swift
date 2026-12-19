@@ -20,9 +20,9 @@ enum Theme {
     static let write = Color.white.opacity(0.9)
 
     static let text = Color.white.opacity(0.95)
-    static let dim = Color.white.opacity(0.56)
-    static let faint = Color.white.opacity(0.32)
-    static let ghost = Color.white.opacity(0.16)
+    static let dim = Color.white.opacity(0.73)
+    static let faint = Color.white.opacity(0.56)
+    static let ghost = Color.white.opacity(0.46)
     static let hair = Color.white.opacity(0.075)
     static let card = Color.white.opacity(0.035)
     static let cardHi = Color.white.opacity(0.065)

@@ -108,6 +108,8 @@ def summarize(events: list[dict]) -> dict:
     u = Usage()
     for s in steps:
         u = u + Usage(**s["usage"])
+    if end and "usage" in end:
+        u = Usage(**end["usage"])
     results = [e for e in events if e.get("type") == "result"]
     raw = sum(max(r["raw_tokens"], r["tokens"]) for r in results)
     sent = sum(r["tokens"] for r in results)

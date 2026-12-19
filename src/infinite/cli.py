@@ -80,6 +80,8 @@ def _printer(verbose: bool):
             print(c("36", "  " + d["command"].replace("\n", "\n  ")))
         elif kind == "result":
             mark = c("32", "✓") if d["ok"] else c("31", "✗")
+            if d.get("verified"):
+                mark += " verified"
             saved = f" (raw {d['raw_tokens']:,})" if (d.get("raw_tokens") or 0) > d["tokens"] else ""
             body = d["text"] if verbose else d["text"][:400] + ("…" if len(d["text"]) > 400 else "")
             print(f"  {mark} [{d['index']}] {d['tokens']:,} tok{saved}")
