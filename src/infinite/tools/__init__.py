@@ -86,6 +86,7 @@ class Context:
     policy: "Policy | None" = None
     review: Callable[[str, str], bool] | None = None  # interactive only, never bypassed by Auto
     allow_code: bool = False
+    wait_for_desktop: Callable[[str], bool] | None = None
     allow_pointer: bool = False
     allow_capture: bool = False
     confirm: bool = False
@@ -223,6 +224,11 @@ class Registry:
                 r"\b(pyautogui|cliclick|CGEventPost|CGEventCreateMouseEvent|MouseClick|pynput)\b"
                 r"|System Events.*?\b(click|keystroke|key\s*code)\b", action.raw, re.I | re.S):
             return Result("desktop input must go through reviewed native tools", ok=False, denied=True, replay="")
+        interactive = (ts.name in {"ax", "screen", "term", "shell"}
+                       or tool.name in {"osa", "jxa", "shortcuts run", "clip", "clip set"}
+                       or ts.name == "web" and (os.getenv("INFINITE_CDP") or os.getenv("INFINITE_HEADLESS") == "0"))
+        if interactive and ctx.wait_for_desktop and not ctx.wait_for_desktop(tool.name):
+            return Result("desktop unavailable or stopped", ok=False, denied=True, replay="")
         prefix = ""
         if ts.name not in self.loaded:
             loaded = self.load([ts.name])

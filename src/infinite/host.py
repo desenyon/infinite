@@ -57,6 +57,8 @@ class Host:
         self.out = out or sys.stdout
         self.make_provider = make_provider  # tests inject scripted providers
         self.closed = False
+        self.desktop = threading.Event()
+        self.desktop.set()
         self.revision = 0
         self.connecting = False
         self.lock = threading.Lock()
@@ -210,6 +212,15 @@ class Host:
                 return False
         return True
 
+    def _wait_for_desktop(self, operation):
+        if self.desktop.is_set():
+            return True
+        self.send("desktop_wait", operation=operation)
+        try:
+            return self._wait(self.desktop)
+        finally:
+            self.send("desktop_wait", operation="")
+
     def _approve(self, command: str, reason: str = "risky") -> bool:
         i = next(self.ids)
         ev = threading.Event()
@@ -277,6 +288,7 @@ class Host:
 
         ctx = Context(cwd=cwd, result_budget=int(msg.get("result_budget", 1200)), approve=approve,
                       on_event=lambda event, data: self.send(event, **data), policy=policy,
+                      wait_for_desktop=self._wait_for_desktop,
                       allow_code=msg.get("allow_code") is True or msg.get("provider") == "demo",
                       allow_pointer=msg.get("allow_pointer") is True and msg.get("provider") != "demo",
                       review=self._approve, confirm=msg.get("mode") == "confirm")
@@ -286,6 +298,8 @@ class Host:
         return reg
 
     def _glance(self, reg: Registry, pid: int) -> dict | None:
+        if not self.desktop.is_set():
+            return None
         if not pid or "ax" not in reg.loaded or reg.toolsets["ax"].check() is not None:
             return None
         from .tools import ax_macos
@@ -519,6 +533,12 @@ class Host:
         t = msg.get("type")
         if t == "start":
             self.start(msg)
+        elif t == "desktop":
+            # Local app signal, never sourced from model output or added to history.
+            if msg.get("available") is True:
+                self.desktop.set()
+            else:
+                self.desktop.clear()
         elif t == "approve":
             w = self.waits.get(int(msg.get("id", 0)))
             if w:

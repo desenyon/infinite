@@ -293,3 +293,27 @@ def test_default_host_cannot_reuse_privileged_preparation(tmp_path):
     assert not h.session_reg.ctx.allow_pointer and not h.session_reg.ctx.allow_code
     start(h, tmp_path, follow_up=True, allow_code=True)
     assert "changed" in out.wait("error")["message"]
+
+
+def test_parked_session_keeps_native_work_and_waits_for_desktop(tmp_path):
+    h, out = host(tmp_path, ["ls .\n$ echo desktop", "done ready"])
+    h.handle({"type": "desktop", "available": False})
+    start(h, tmp_path, allow_code=True)
+    out.wait("result", index=1, ok=True)
+    out.wait("desktop_wait", operation="sh")
+    assert h.busy and not h.session_reg.ctx.state.get("shell")
+    h.handle({"type": "desktop", "available": True})
+    out.wait("finish", status="done")
+    out.wait("idle")
+    h.end_session()
+
+
+def test_stop_while_parked_cannot_run_waiting_action(tmp_path):
+    h, out = host(tmp_path, ["$ echo wrong > side_effect"])
+    h.handle({"type": "desktop", "available": False})
+    start(h, tmp_path, allow_code=True)
+    out.wait("desktop_wait", operation="sh")
+    h.handle({"type": "stop"})
+    out.wait("finish", status="interrupted")
+    out.wait("idle")
+    assert not (tmp_path / "side_effect").exists()
