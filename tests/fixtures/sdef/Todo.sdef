@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dictionary SYSTEM "file://localhost/System/Library/DTDs/sdef.dtd">
+<dictionary xmlns:xi="http://www.w3.org/2003/XInclude">
+  <xi:include href="file://localhost/__DIR__/Std.sdef" xpointer="xpointer(/dictionary/suite)"/>
+  <suite name="Todo Suite" code="todo">
+    <command name="complete" code="todocomp"><direct-parameter type="task"/><parameter name="at" type="date" optional="yes"/><result type="boolean"/></command>
+    <command name="secret" code="todosecr" hidden="yes"/>
+    <class name="task" code="task">
+      <element type="tag"/>
+      <property name="name" code="pnam" type="text"/>
+      <property name="id" code="ID  " type="text" access="r"/>
+      <property name="due" code="tdue"><type type="date"/><type type="missing value"/></property>
+    </class>
+    <enumeration name="priority" code="prio"><enumerator name="low" code="low "/><enumerator name="high" code="high"/></enumeration>
+  </suite>
+</dictionary>

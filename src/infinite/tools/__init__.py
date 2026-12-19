@@ -192,6 +192,6 @@ class UsageError(Exception):
 
 
 def default_toolsets() -> list[Toolset]:
-    from . import fs, shell, ax_macos, web, screen
+    from . import fs, shell, ax_macos, web, screen, script
 
-    return [shell.toolset(), fs.toolset(), ax_macos.toolset(), web.toolset(), screen.toolset()]
+    return [shell.toolset(), fs.toolset(), script.toolset(), ax_macos.toolset(), web.toolset(), screen.toolset()]

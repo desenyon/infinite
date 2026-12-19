@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<dictionary>
+  <suite name="Standard Suite" code="core">
+    <command name="open" code="aevtodoc"><direct-parameter type="file"/></command>
+    <command name="make" code="corecrel"><parameter name="new" type="type"/><result type="specifier"/></command>
+  </suite>
+</dictionary>
