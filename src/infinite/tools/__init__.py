@@ -218,7 +218,8 @@ class Registry:
                     ctx.require_review(action.raw, "confirm")
             if ctx.cancelled():
                 return Result("cancelled", ok=False)
-            ctx.signal("route", route=ts.name, operation=tool.name, foreground=focused or tool.name == "screen click")
+            if tool.name not in {"object", "lines", "copy"}:  # resolved objects emit their own route
+                ctx.signal("route", route=ts.name, operation=tool.name, foreground=focused or tool.name == "screen click")
             res = tool.fn(sub, ctx)
         except Denied as e:
             res = Result(str(e), ok=False, denied=True, replay="")

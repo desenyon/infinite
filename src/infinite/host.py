@@ -237,8 +237,19 @@ class Host:
         name = msg.get("provider") or "anthropic"
         if self.make_provider:
             return self.make_provider(msg)
-        if name in {"chatgpt", "openrouter"}:
+        if name == "openrouter":
             return make(name, msg.get("model"), msg.get("base_url"), api_key=msg.get("api_key"))
+        if name == "chatgpt":
+            from . import auth
+            record = auth.get(name) or {}
+            key = (name, msg.get("model"), msg.get("base_url"), record.get("subject"), record.get("client_id"))
+            # Reuse the plan model selection and HTTP pool between independent tasks.
+            # The provider checks the active account on every request.
+            cached = self.provider_cache.get(key)
+            if cached is None or time.monotonic() - cached[0] >= 240:
+                cached = (time.monotonic(), make(name, msg.get("model"), msg.get("base_url")))
+                self.provider_cache[key] = cached
+            return cached[1]
         if name == "demo":
             return demo.provider(float(msg.get("pace", 0.012)))
         key = (name, msg.get("model") or None, msg.get("base_url") or None, msg.get("api_key") or None,

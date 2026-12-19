@@ -230,3 +230,16 @@ def test_disconnect_revokes_and_retains_registration(monkeypatch):
     auth.logout("chatgpt")
     assert requests == [dict(client_id="issued", token="refresh", token_type_hint="refresh_token")]
     assert not auth.get("chatgpt") and auth.get("last_registration") == identity
+
+
+def test_plan_completion_does_not_wait_for_eof(monkeypatch):
+    from infinite.providers import chatgpt
+
+    def stream(*args, **kwargs):
+        yield None, {"type": "response.output_text.delta", "delta": "done ok"}
+        yield None, {"type": "response.completed", "response": {"usage": {"output_tokens": 2}}}
+        raise AssertionError("continued reading after terminal event")
+
+    monkeypatch.setattr(chatgpt, "stream_sse", stream)
+    p = chatgpt.ChatGPT("test", token=lambda _: {"access": "fake"})
+    assert p.complete("SYS", []).usage.output == 2

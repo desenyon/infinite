@@ -82,6 +82,7 @@ class ChatGPT(Provider):
                         if resp.get("usage"):
                             usage = _usage(resp["usage"])
                         stop = "end_turn"
+                        break  # terminal event, do not wait for TCP EOF
                     elif kind in ("response.failed", "error"):
                         err = (d.get("response") or {}).get("error") or d.get("error") or d
                         raise ProviderError(f"ChatGPT: {err.get('message') if isinstance(err, dict) else err}")

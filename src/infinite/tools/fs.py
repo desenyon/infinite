@@ -241,5 +241,5 @@ def toolset() -> Toolset:
             Tool("write", "write PATH <<E", "create/overwrite with body", _write),
             Tool("edit", "edit PATH <<E", "diff-lite body: ' 'ctx '-'old '+'new, '@@' between hunks", _edit),
         ],
-        doc="Search before reading; read ranges, not whole files. Edits must match exactly once.",
+        doc="Read named files directly. Use ranges for large files. Edits must match exactly once.",
     )

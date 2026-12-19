@@ -189,7 +189,9 @@ class Agent:
                     final = ("uncertain", r.text)
                 if not r.ok:
                     failed = True
-                    abort.set()
+                    # Plan streams report actual usage only at response.completed.
+                    if provider.name != "chatgpt":
+                        abort.set()
 
         while True:
             try:
