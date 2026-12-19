@@ -1,5 +1,12 @@
 # Changes
 
+## 2026-12-18 · Single-instance desktop and flowing Astra
+
+- Made one desktop owner responsible for hosts, windows and the microphone. Direct launches now honor the same lock. Development install swaps in one verified bundle and links the build path to it.
+- Moved the idle infinity into the shelf. Added monitor handoff, adaptive layout, a shaded flowing loop and offscreen UI tests.
+- Tuned local dictation vocabulary on three synthetic voices. Added read-only spoken graph references and validated opened file identity before streaming.
+- Recorded the installed build’s [checks and timing](STATUS.md), including slower subscription tasks.
+
 ## 2026-12-18 · Automatic turns and the window shelf
 
 - Added a [small notch](Previews/Notch.png) that shows tucked items and opens the [Infinites list](Previews/Sessions.png). The list supports creating, switching, stopping, tucking and restoring. The floating mark stays independently draggable.

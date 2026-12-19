@@ -142,7 +142,7 @@ def stats(rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", required=True, action="store_true", help="Use the connected ChatGPT plan")
-    parser.add_argument("--cli", default="app/build/preview/Infinite.app/Contents/Resources/runtime/infinite")
+    parser.add_argument("--cli", default="app/build/Infinite.app/Contents/Resources/runtime/infinite")
     parser.add_argument("--model", default="auto")
     parser.add_argument("--repeat", type=int, default=1, choices=range(1, 6))
     parser.add_argument("--unseen", action="store_true", help="separate free-form cases including a cross-file lookup")

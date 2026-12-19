@@ -1,4 +1,4 @@
-"""Opt-in live SwiftUI test. Launch the preview app with disposable tasks and state."""
+"""Opt-in live SwiftUI test. Quit Infinite first. Uses disposable tasks and state."""
 import argparse
 import json
 import os
@@ -55,6 +55,8 @@ def main(app):
                         print(json.dumps({"launch_to_followup_s": round(time.monotonic()-start, 2),
                                           "calls": plan[-1]["steps"], "usage": plan[-1]["usage"]}))
                         return
+                if app_process.poll() == os.EX_TEMPFAIL:
+                    raise RuntimeError("Quit the running Infinite before this isolated launch test.")
                 raise RuntimeError("App exited early or timed out")
             finally:
                 if app_process.poll() is None:
@@ -68,5 +70,5 @@ def main(app):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", action="store_true", required=True)
-    parser.add_argument("--app", type=Path, default=Path("app/build/preview/Infinite.app"))
+    parser.add_argument("--app", type=Path, default=Path("app/build/Infinite.app"))
     main(parser.parse_args().app.resolve())

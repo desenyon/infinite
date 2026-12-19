@@ -34,5 +34,5 @@ def measure(cli: Path, count=12):
 
 
 if __name__ == "__main__":
-    result = measure(Path("app/build/preview/Infinite.app/Contents/Resources/runtime/infinite").resolve())
+    result = measure(Path("app/build/Infinite.app/Contents/Resources/runtime/infinite").resolve())
     print(json.dumps(result, indent=2))
