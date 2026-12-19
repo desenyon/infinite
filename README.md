@@ -26,6 +26,20 @@ open app/build/Infinite.app
 
 Chromium is optional and installed separately. The local build bundles Python and locked wheels. It is ad hoc signed for development. Set `INFINITE_BIN` at build time for an external backend. Use ⌥Space for the command bar. Hold it for voice. Settings controls accounts, keys, models, window context and review mode. Leave window sharing off to avoid adding the active app to model prompts automatically.
 
+## The notch
+
+Click the black strip at the top of the display. **New Infinite** opens a separate conversation with its own host, graph, approvals and browser. Each numbered row reopens that session. The highlight marks the selection. Blue means working, amber needs attention and green means finished. The square stops only that task. Closing an idle row ends that session. The files, account and Mac are still shared. Give concurrent tasks separate output paths.
+
+The composer collapses when a task starts. To keep it visible, turn on **Settings → Agent → Keep panel open**. Progress and review requests update the notch locally, with no model polling or routing calls.
+
+Click the minimize icon in a row, choose the items and confirm. **Apps** hides all windows of selected apps. **Windows** minimizes individual supported windows and requires Accessibility. Use **Pull out** to restore the group and return desktop control to that Infinite. Normal quit attempts restoration. After a crash, reopen hidden apps or minimized windows from the Dock.
+
+Only the selected, unparked session can start desktop-dependent commands. File operations, model requests and isolated headless browser work can continue in the background. Desktop commands wait locally. Already running actions can finish. This does not create a separate desktop or guarantee every app will keep running when hidden. The cursor remains off by default.
+
+To request Accessibility for the exact build, launch it with `open -n app/build/preview/Infinite.app --args --accessibility` or use Grant in Settings. Choose Infinite under **System Settings → Privacy & Security → Accessibility**. If needed, add the correct app with **+**. A new ad hoc build may require reauthorization.
+
+[Notch preview and verification](docs/audit/notch.md) · [Implementation plan](docs/superpowers/plans/2026-12-18-notch.md)
+
 ## Objects and evidence
 
 | Request | Follow-up | Evidence |

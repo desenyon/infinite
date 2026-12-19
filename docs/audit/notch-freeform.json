@@ -1,0 +1,102 @@
+{
+  "macOS": "27.2",
+  "arch": "arm64",
+  "summary": {
+    "chatgpt": {
+      "n": 3,
+      "correct": 3,
+      "p50_ms": 3922.31,
+      "p95_ms": 4808.92,
+      "calls": 6,
+      "screen_attempts": 0,
+      "tokens": {
+        "input": 2537,
+        "cache_read": 0,
+        "output": 78
+      }
+    }
+  },
+  "runs": [
+    {
+      "case": "join",
+      "provider": "chatgpt",
+      "model": "gpt-6.3-astra",
+      "passed": true,
+      "status": "done",
+      "ms": 3922.31,
+      "calls": 2,
+      "usage": {
+        "input": 935,
+        "output": 17,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": null,
+      "operations": [
+        "read",
+        "read"
+      ],
+      "first_token_ms": [
+        1862,
+        1616
+      ],
+      "failures": 0,
+      "screen_attempts": 0
+    },
+    {
+      "case": "filter",
+      "provider": "chatgpt",
+      "model": "gpt-6.3-astra",
+      "passed": true,
+      "status": "done",
+      "ms": 1455.03,
+      "calls": 1,
+      "usage": {
+        "input": 159,
+        "output": 5,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": null,
+      "operations": [
+        "read"
+      ],
+      "first_token_ms": [
+        1317
+      ],
+      "failures": 0,
+      "screen_attempts": 0
+    },
+    {
+      "case": "handoff",
+      "provider": "chatgpt",
+      "model": "gpt-6.3-astra",
+      "passed": true,
+      "status": "done",
+      "ms": 4808.92,
+      "calls": 3,
+      "usage": {
+        "input": 1443,
+        "output": 56,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": null,
+      "operations": [
+        "read",
+        "write",
+        "read"
+      ],
+      "first_token_ms": [
+        1296,
+        1796,
+        1301
+      ],
+      "failures": 0,
+      "screen_attempts": 0
+    }
+  ]
+}
