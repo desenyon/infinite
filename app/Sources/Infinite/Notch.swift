@@ -15,7 +15,12 @@ final class NotchController {
     var marked = Set<UUID>()
     var loading = false
     private var generation = 0
+    @ObservationIgnored private let tab = EdgePanel()
     @ObservationIgnored private let panel = HUDPanel()
+    private(set) var edge = TopEdge(display: .zero, usable: .zero, scale: 1)
+    private(set) var pinned = false
+    private(set) var hidden = false
+    var actualTabFrame: CGRect { tab.frame }
     @ObservationIgnored private let floating = HUDPanel()
     @ObservationIgnored private var outside: Any?
     @ObservationIgnored private var displayTimer: Timer?
@@ -30,8 +35,18 @@ final class NotchController {
         self.workspace = workspace
         self.open = open
         self.create = create
+        hidden = present && UserDefaults.standard.bool(forKey: "hideNotch")
+        let compact = NSHostingView(rootView: EdgeView(notch: self))
+        compact.sizingOptions = []
+        tab.contentView = compact
+        tab.level = .init(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+        tab.hidesOnDeactivate = false
+        tab.hasShadow = false
+        tab.isMovable = false
+        tab.animationBehavior = .none
         let host = NSHostingView(rootView: NotchView(notch: self))
         host.sizingOptions = []
+        host.wantsLayer = true
         panel.contentView = host
         panel.hidesOnDeactivate = false
         panel.hasShadow = true
@@ -45,7 +60,6 @@ final class NotchController {
         floating.animationBehavior = .none
         guard present else { position(); return }
         refreshDisplays()
-        panel.orderFrontRegardless()
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshDisplays() }
@@ -57,6 +71,7 @@ final class NotchController {
         displayTimer = nil
         candidate = nil
         if !NSScreen.screens.contains(where: { $0.companionID == displayID }) {
+            pinned = false
             displayID = NSScreen.workingDisplay?.companionID
         }
         position()
@@ -75,8 +90,8 @@ final class NotchController {
     }
 
     func followDisplay(_ screen: NSScreen? = NSScreen.workingDisplay, dragging: Bool = NSEvent.pressedMouseButtons != 0) {
-        if let current = panel.screen, current.companionArea != lastArea { position() }
-        guard !expanded, !voice.visible, !dragging,
+        if let current = tab.screen, current.companionArea != lastArea || tab.frame != edge.frame { position() }
+        guard !pinned, !expanded, !voice.visible, !dragging,
               let screen, screen.companionID != displayID else {
             candidate = nil
             return
@@ -88,8 +103,21 @@ final class NotchController {
         } else { candidate = screen.companionID }
     }
 
+    func togglePin() {
+        pinned.toggle()
+        if pinned { displayID = tab.screen?.companionID ?? displayID }
+        summon()
+    }
+
+    func toggleVisibility() {
+        hidden.toggle()
+        if present { UserDefaults.standard.set(hidden, forKey: "hideNotch") }
+        collapse()
+        summon()
+    }
+
     func summon() {
-        displayID = NSScreen.workingDisplay?.companionID
+        if !pinned { displayID = NSScreen.workingDisplay?.companionID }
         candidate = nil
         position()
     }
@@ -123,7 +151,7 @@ final class NotchController {
         return workspace.sessions.count == 1 ? "Infinite" : current.label
     }
 
-    static let tabSize = CGSize(width: 176, height: 32)
+    static let tabSize = CGSize(width: 164, height: 30)
     private(set) var floatingSize = CGSize(width: 82, height: 46)
     private(set) var label: CompanionLayout?
     @ObservationIgnored private var resultTimer: Task<Void, Never>?
@@ -143,8 +171,8 @@ final class NotchController {
     }
 
     private func desiredSize(in area: CGRect) -> CGSize {
-        if !expanded { return Self.tabSize }
-        let width = min(456, max(408, (area.width * 0.29).rounded()))
+        if !expanded { return edge.frame.size }
+        let width = min(456, max(408, (area.width * 0.145).rounded() * 2))
         let visibleRows = min(6, max(2, Int((area.height * 0.5 - 110) / 64)))
         let height = picker == nil ? 110 + 64 * min(visibleRows, workspace.sessions.count) : 378
         return CGSize(width: width, height: CGFloat(height))
@@ -167,12 +195,27 @@ final class NotchController {
         let area = screen.companionArea
         guard area.width > 40, area.height > 40 else { return }
         lastArea = area
-        let shelfFrame = DisplayLayout.shelf(in: area, requested: desiredSize(in: area), scale: screen.backingScaleFactor)
-        if shelfFrame != target {
+        let nextEdge = TopEdge(screen)
+        if nextEdge != edge { edge = nextEdge }
+        if tab.frame != nextEdge.frame {
+            tab.setFrame(nextEdge.frame, display: present)
+        }
+        if hidden {
+            if tab.isVisible { tab.orderOut(nil) }
+        } else if present && !tab.isVisible { tab.orderFrontRegardless() }
+
+        let below = hidden ? area : nextEdge.below(in: area)
+        let shelfFrame = expanded
+            ? DisplayLayout.shelf(in: below, requested: desiredSize(in: below), scale: screen.backingScaleFactor)
+            : nextEdge.frame
+        if target != shelfFrame {
             target = shelfFrame
             size = shelfFrame.size
-            panel.setFrame(shelfFrame, display: true)
         }
+        if expanded {
+            if panel.frame != shelfFrame { panel.setFrame(shelfFrame, display: present) }
+            if present && !panel.isVisible { panel.orderFrontRegardless() }
+        } else if panel.isVisible { panel.orderOut(nil) }
         guard showLabel, !expanded || (voice.visible && area.height - shelfFrame.height >= 178) else {
             if label != nil { label = nil }
             if floating.isVisible { floating.orderOut(nil) }
@@ -184,7 +227,7 @@ final class NotchController {
         let next = CGSize(width: max(82, layout.width + 12), height: layout.height + 62)
         if next != floatingSize { floatingSize = next }
         let fallback = CompanionPlacement(display: screen.companionID, area: area,
-            top: CGPoint(x: area.midX, y: area.maxY - Self.tabSize.height - 12))
+            top: CGPoint(x: below.midX, y: below.maxY - 12))
         let anchor = placement.flatMap { $0.display == screen.companionID ? $0 : nil } ?? fallback
         let frame = floatingFrame(anchor, in: area, shelf: shelfFrame)
         if floating.frame != frame { floating.setFrame(frame, display: true) }
@@ -200,7 +243,7 @@ final class NotchController {
 
     private func floatingFrame(_ point: CompanionPlacement, in area: CGRect, shelf: CGRect) -> CGRect {
         var frame = point.frame(in: area, size: floatingSize)
-        if frame.intersects(shelf) && (!expanded || voice.visible) {
+        if (!hidden || expanded) && frame.intersects(shelf) && (!expanded || voice.visible) {
             frame.origin.y = max(area.minY + 8, shelf.minY - frame.height - 8)
         }
         return frame
@@ -212,6 +255,7 @@ final class NotchController {
         let point = CompanionPlacement(display: screen.companionID, area: area,
                                        top: CGPoint(x: mouse.x, y: mouse.y + 23))
         placement = point
+        if displayID != screen.companionID { pinned = false }
         displayID = screen.companionID
         floating.setFrame(floatingFrame(point, in: area, shelf: target), display: true)
         if ended {
@@ -231,6 +275,13 @@ final class NotchController {
     func expand() {
         expanded = true
         summon()
+        if present, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 0
+            fade.toValue = 1
+            fade.duration = 0.15
+            panel.contentView?.layer?.add(fade, forKey: "reveal")
+        }
         if present && outside == nil {
             outside = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
                 MainActor.assumeIsolated { self?.collapse() }
@@ -262,8 +313,9 @@ final class NotchController {
         marked = []
         choices = []
         position()
-        let occupied = Set(workspace.sessions.flatMap { $0.shelf.parked.map(\.pid) })
-        let apps = ShelfItem.apps().filter { !occupied.contains($0.processIdentifier) }
+        let apps = ShelfItem.apps().filter { app in
+            !workspace.sessions.contains { $0.shelf.overlaps([app.processIdentifier]) }
+        }
         loading = self.windows
         if !self.windows { choices = apps.map(ShelfItem.application); return }
         Task {
@@ -365,31 +417,18 @@ struct NotchView: View {
 
     var body: some View {
         Group {
-            if !notch.expanded {
-                ShelfTab(count: group.sessions.count, parked: group.parked,
-                         waiting: group.waiting, microphone: notch.voice.enabled || notch.voice.active,
-                         talk: {
-                             if notch.voice.active { notch.voice.finish() }
-                             else { notch.voice.begin(.speak) }
-                         }, speaking: notch.voice.active, toggle: notch.expand)
-            } else {
-                Group {
-                    if let session = notch.picker { picker(session) }
-                    else { roster }
-                }
-                .padding(.horizontal, 9)
-                .background(Color(hex: 0x0D0E11, 0.97))
-                .background(.regularMaterial)
-                .clipShape(ShelfShape(radius: 24))
-                .transition(reduce ? .opacity : .scale(scale: 0.92, anchor: .top).combined(with: .opacity))
-            }
+            if let session = notch.picker { picker(session) }
+            else { roster }
         }
+        .padding(.horizontal, 9)
+        .background(Color(hex: 0x0D0E11, 0.97))
+        .background(.regularMaterial)
+        .clipShape(ShelfShape(radius: 24))
         .frame(width: notch.size.width, height: notch.size.height, alignment: .top)
         .foregroundStyle(Theme.text)
         .environment(\.colorScheme, .dark)
         .buttonStyle(.plain)
-        .animation(reduce ? nil : .easeOut(duration: 0.18), value: notch.expanded)
-        .onChange(of: group.sessions.count) { notch.position() }
+        .animation(reduce ? nil : Theme.snappy, value: notch.picker?.id)
     }
 
     private var roster: some View {

@@ -185,7 +185,7 @@ final class PanelController: NSObject, NSWindowDelegate {
 
 // MARK: - HUD
 
-final class HUDPanel: NSPanel {
+class HUDPanel: NSPanel {
     init() {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 440, height: 44),
                    styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)

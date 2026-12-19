@@ -167,16 +167,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         session.shelf.availability = { [weak self, weak session] available in
             guard let self, let session else { return }
             session.host.send(["type": "desktop", "available": available && self.active === session])
-            if !available { session.panel.dismiss() }
+            if !available { session.dismissWindows() }
         }
         session.host.onMessage = { [weak self, weak session] m in
             guard let self, let session, !session.closed else { return }
             switch m.str("type") {
             case "ready":
                 session.restarts = 0
-                session.host.send(["type": "desktop", "available": self.active === session && session.shelf.parked.isEmpty && !session.shelf.busy])
+                session.host.send(["type": "desktop", "available": self.active === session && session.shelf.available])
             case "target":
-                guard self.active === session && session.shelf.parked.isEmpty else { return }
+                guard self.active === session && session.shelf.available else { return }
                 if session.overlay == nil { session.overlay = OverlayController(model: session.model) }
             case "login_done":
                 for other in self.workspace.sessions where other !== session {
@@ -256,6 +256,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         m.addItem(withTitle: "Open Infinite", action: #selector(openPanel), keyEquivalent: " ").keyEquivalentModifierMask = [.option]
         m.addItem(withTitle: "New Infinite", action: #selector(newSession), keyEquivalent: "n")
         m.addItem(withTitle: voice.enabled ? "Turn Off Hey Infinite" : "Enable Hey Infinite…", action: #selector(toggleWake), keyEquivalent: "")
+        m.addItem(withTitle: notch.hidden ? "Show Notch" : "Hide Notch", action: #selector(toggleNotch), keyEquivalent: "")
+        m.addItem(withTitle: notch.pinned ? "Follow Pointer" : "Pin Notch to Display", action: #selector(pinNotch), keyEquivalent: "")
         m.addItem(withTitle: "Center Infinite", action: #selector(recenter), keyEquivalent: "")
         m.addItem(withTitle: "Show Infinites", action: #selector(showNotch), keyEquivalent: "i")
         if model.isRunning { m.addItem(withTitle: "Stop Task", action: #selector(stopTask), keyEquivalent: "") }
@@ -277,6 +279,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleWake() {
         if voice.enabled { voice.setEnabled(false) } else { settings.show() }
     }
+    @objc private func toggleNotch() { notch.toggleVisibility() }
+    @objc private func pinNotch() { notch.togglePin() }
     @objc private func recenter() { notch.recenter() }
     @objc private func showNotch() { notch.expand() }
     @objc private func stopTask() { model.stop() }
@@ -463,9 +467,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let i = args.firstIndex(of: "--run"), i + 1 < args.count {
             let task = args[i + 1]
             waitForHost { [weak self] in
-                self?.model.draft = task == "demo" ? "" : task
-                if task == "demo" { self?.model.provider = "demo" }
-                self?.model.submit()
+                if task == "demo" {
+                    self?.model.runDemo()
+                } else {
+                    self?.model.draft = task
+                    self?.model.submit()
+                }
                 if let self, let j = args.firstIndex(of: "--follow"), j + 1 < args.count {
                     self.followUp(args[j + 1], session: self.active)
                 }

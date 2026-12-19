@@ -141,7 +141,7 @@ func threeRealHosts() async throws {
     controller.marked = Set(controller.choices.map(\.id))
     controller.minimize()
     while a.shelf.busy { try await Task.sleep(for: .milliseconds(10)) }
-    #expect(!controller.expanded && controller.size == NotchController.tabSize)
+    #expect(!controller.expanded && controller.size == controller.edge.frame.size)
     #expect(group.parked == 3 && !a.canClose && b.shelf.parked.isEmpty)
     group.select(b)
     group.close(a)
@@ -164,9 +164,10 @@ func threeRealHosts() async throws {
         notch.followDisplay(display, dragging: false)
         #expect(notch.target == previous)
         notch.followDisplay(display, dragging: false)
-        #expect(display.companionArea.contains(notch.target))
-        #expect(notch.target.maxY == display.companionArea.maxY)
-        #expect(abs(notch.target.midX - display.companionArea.midX) <= 0.5)
+        #expect(display.frame.contains(notch.target))
+        #expect(notch.actualTabFrame == notch.target)
+        #expect(notch.target.maxY == display.frame.maxY)
+        #expect(abs(notch.target.midX - display.frame.midX) <= 0.5)
     }
     notch.expand()
     let expanded = notch.target

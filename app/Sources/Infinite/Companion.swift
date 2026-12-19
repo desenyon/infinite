@@ -141,50 +141,65 @@ struct ShelfTab: View {
     let microphone: Bool
     var talk: () -> Void = {}
     var speaking = false
+    var gap: CGFloat = 0
+    var expanded = false
+    var working = false
     let toggle: () -> Void
     private let hover = State(initialValue: false)
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 0) {
             Button(action: talk) {
-                Group {
+                HStack(spacing: 5) {
                     if speaking {
                         Image(systemName: "waveform").foregroundStyle(Color(hex: 0xA9C7FF))
+                            .frame(width: 32)
                     } else {
-                        Astra(active: hover.wrappedValue).frame(width: 34, height: 20)
+                        Astra(active: hover.wrappedValue).frame(width: 32, height: 18)
                     }
-                }.frame(width: 40, height: 28).contentShape(Rectangle())
+                    if microphone {
+                        Image(systemName: "mic.fill").font(.system(size: 10))
+                            .foregroundStyle(Color(hex: 0xB6D8FF))
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
             }
             .onHover { hover.wrappedValue = $0 }
             .accessibilityLabel(speaking ? "Finish speaking" : "Speak")
             .help(speaking ? "Finish speaking" : "Talk to Infinite")
-            Rectangle().fill(.white.opacity(0.18)).frame(width: 1, height: 14)
+            if gap > 0 {
+                Color.clear.frame(width: gap).accessibilityHidden(true)
+            } else {
+                Rectangle().fill(.white.opacity(0.18)).frame(width: 1, height: 13)
+            }
             Button(action: toggle) {
-                HStack(spacing: 6) {
+                HStack(spacing: 4) {
                     Image(systemName: parked > 0 ? "rectangle.stack.fill" : "rectangle.stack")
                         .foregroundStyle(parked > 0 ? Color(hex: 0xB6D8FF) : .white)
                     if parked > 0 || count > 1 {
-                        Text(String(parked > 0 ? parked : count)).monospacedDigit().lineLimit(1)
+                        let number = parked > 0 ? parked : count
+                        Text(number > 99 ? "99+" : String(number)).monospacedDigit().lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
-                    if waiting > 0 {
-                        Circle().fill(Theme.warn).frame(width: 6, height: 6)
-                    }
-                    if microphone {
-                        Image(systemName: "mic.fill").font(.system(size: 10)).foregroundStyle(Color(hex: 0xB6D8FF))
+                    if waiting > 0 || working {
+                        Circle().fill(waiting > 0 ? Theme.warn : Color(hex: 0xA9C7FF)).frame(width: 5, height: 5)
                     }
                     Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                        .rotationEffect(.degrees(expanded ? 180 : 0))
                         .foregroundStyle(Theme.dim)
                 }
-                .frame(height: 28).contentShape(Rectangle())
+                .frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(Rectangle())
             }
-            .help("Infinites · Minimize or restore windows")
+            .help(expanded ? "Close Infinites" : "Infinites · Minimize or restore windows")
             .accessibilityLabel("\(count) Infinites, \(parked) tucked, \(waiting) waiting. Microphone \(microphone ? "on" : "off")")
         }
-        .padding(.bottom, 2).padding(.horizontal, 19)
-        .font(.system(size: 12, weight: .medium))
+        .padding(.bottom, 1).padding(.horizontal, 16)
+        .font(.system(size: 11, weight: .medium))
         .foregroundStyle(.white)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(hex: 0x090A0C), in: ShelfShape(radius: 16))
+        .background(gap > 0 ? Color.black : Color(hex: 0x0D0E11),
+                    in: ShelfShape(radius: expanded ? 0 : 12))
         .buttonStyle(.plain)
     }
 }
