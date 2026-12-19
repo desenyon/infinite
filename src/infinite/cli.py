@@ -109,6 +109,7 @@ def _drive(args, provider, task: str, reg: Registry, hooks: _Hooks, use_macros: 
         from .tui import TUI
 
         tui = hooks.tui = TUI(verbose=getattr(args, "verbose", False))
+    limits = _limits(args, reg)
     agent = Agent(provider, reg, budget=getattr(args, "budget", 24_000), max_steps=getattr(args, "max_steps", 40),
                   max_output=getattr(args, "max_output", 1024),
                   macros=MacroStore(os.path.join(state, "macros")), state_dir=state,
@@ -116,7 +117,7 @@ def _drive(args, provider, task: str, reg: Registry, hooks: _Hooks, use_macros: 
                   ask_user=(lambda q: hooks.prompt(c("33", f"\n? {q}\n> "))) if sys.stdin.isatty() else None,
                   cache_ttl=getattr(args, "cache_ttl", "5m"),
                   cascade=Cascade(strong, after=getattr(args, "escalate_after", 2)) if strong else None,
-                  limits=_limits(args, reg))
+                  limits=limits)
     follow = getattr(args, "follow", False) and sys.stdin.isatty()
     try:
         res = None
@@ -397,11 +398,11 @@ def main(argv=None):
     common(m)
     m.set_defaults(fn=cmd_macro)
 
-    lg = sub.add_parser("login", help="connect a subscription or account (chatgpt, openrouter, github)")
+    lg = sub.add_parser("login", help="connect a subscription or account (chatgpt, openrouter)")
     lg.add_argument("account", choices=["chatgpt", "openrouter", "github", "anthropic"])
     lg.set_defaults(fn=cmd_login)
     lo = sub.add_parser("logout", help="disconnect an account")
-    lo.add_argument("account", choices=["chatgpt", "openrouter", "github"])
+    lo.add_argument("account", choices=["chatgpt", "openrouter"])
     lo.set_defaults(fn=cmd_logout)
     sub.add_parser("accounts", help="connected accounts").set_defaults(fn=cmd_accounts)
 

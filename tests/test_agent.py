@@ -131,7 +131,8 @@ def test_openai_compat_request_and_usage():
 
 
 def test_pipelined_execution_and_abort_on_failure(tmp_path):
-    reply = "$ echo first\n$ false\n" + "".join(f"$ echo wasted{i}\n" for i in range(40)) + "done never"
+    (tmp_path / "first").write_text("ok")
+    reply = "read first\nread missing\n" + "".join(f"$ echo wasted{i}\n" for i in range(40)) + "done never"
     reg = Registry(default_toolsets(), Context(cwd=str(tmp_path)))
     prov = Fake([reply, "done ok"], chunk=6, delay=0.003)  # network-paced stream
     events = []

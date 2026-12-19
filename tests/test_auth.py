@@ -30,7 +30,7 @@ ID = jwt({"email": "me@example.com",
 
 def test_store_is_private_and_status_hides_tokens(home):
     auth.save("openrouter", {"key": "sk-or-secret", "who": "u1"})
-    p = home / "auth.json"
+    p = home / "connections.json"
     assert (p.stat().st_mode & 0o777) == 0o600
     st = {a["id"]: a for a in auth.status()}
     assert st["openrouter"]["connected"] and "sk-or" not in json.dumps(st)
@@ -46,9 +46,11 @@ def test_pkce_pair():
     assert 43 <= len(v) <= 128
 
 
-def test_chatgpt_url_matches_codex_shape():
+def test_chatgpt_issues_own_registration():
     q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(auth.chatgpt_url("ch", "st" * 20)).query))
-    assert q["redirect_uri"] == "http://127.0.0.1:1455/auth/callback"
+    assert q["redirect_uri"].startswith("http://127.0.0.1:")
+    assert q["client_id"] == "dynamic_agent_client" and q["agent_name_hint"] == "Infinite"
+    assert q["nonce"] and "chatgpt.tokens.use.direct" in q["scope"]
     assert q["code_challenge_method"] == "S256" and "offline_access" in q["scope"]
 
 
@@ -60,7 +62,7 @@ def test_loopback_callback_and_state_check():
     time.sleep(0.2)
     body = urllib.request.urlopen(f"http://127.0.0.1:{port}/cb?code=abc&state=good").read().decode()
     t.join()
-    assert out["code"] == "abc" and "Connected" in body
+    assert out["code"] == "abc" and "Authorization received" in body
     t = threading.Thread(target=lambda: out.update(auth._safe(lambda: auth.wait_for_code(port, "/cb", "good", 5))))
     t.start()
     time.sleep(0.2)
@@ -71,10 +73,11 @@ def test_loopback_callback_and_state_check():
 
 def test_login_chatgpt_end_to_end(monkeypatch):
     posted = {}
+    monkeypatch.setattr(auth, "_identity", lambda *a: {"email": "me@example.com", "sub": "abc"})
 
     def fake_post(url, data=None, json=None, timeout=None):
         posted.update(url=url, data=data, json=json)
-        return httpx.Response(200, json={"access_token": "at", "refresh_token": "rt", "id_token": ID, "expires_in": 3600})
+        return httpx.Response(200, json={"access_token": "at", "refresh_token": "rt", "id_token": ID, "scope": auth.CHATGPT["scope"], "expires_in": 3600})
 
     monkeypatch.setattr(httpx, "post", fake_post)
     monkeypatch.setitem(auth.CHATGPT, "port", 18766)
@@ -82,21 +85,21 @@ def test_login_chatgpt_end_to_end(monkeypatch):
     def browser(url):  # the "user" approves: the issuer redirects back with the state it was given
         q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(url).query))
         threading.Timer(0.1, lambda: urllib.request.urlopen(
-            f"http://127.0.0.1:18766/auth/callback?code=c0de&state={q['state']}").read()).start()
+            f"http://127.0.0.1:18766/auth/callback?code=c0de&client_id=issued&state={q['state']}").read()).start()
 
     info = auth.login("chatgpt", opener=browser, timeout=5)
-    assert info == {"who": "me@example.com", "plan": "pro"}
+    assert info["who"] == "me@example.com" and posted["data"]["client_id"] == "issued"
     assert posted["data"]["code"] == "c0de" and posted["data"]["code_verifier"]
     rec = auth.get("chatgpt")
-    assert rec["account"] == "acct_1" and rec["refresh"] == "rt"
+    assert rec["subject"] == "abc" and rec["refresh"] == "rt"
 
 
 def test_chatgpt_token_refreshes_when_expired(monkeypatch):
-    auth.save("chatgpt", {"access": "old", "refresh": "rt", "id_token": ID, "account": "acct_1", "who": "me", "expires": 0})
+    auth.save("chatgpt", {"access": "old", "refresh": "rt", "id_token": ID, "subject": "abc", "client_id": "issued", "scope": auth.CHATGPT["scope"], "who": "me", "expires": 0})
     monkeypatch.setattr(httpx, "post", lambda url, json=None, data=None, timeout=None: httpx.Response(
         200, json={"access_token": "new", "expires_in": 3600}))
     rec = auth.chatgpt_token()
-    assert rec["access"] == "new" and rec["refresh"] == "rt" and rec["account"] == "acct_1"
+    assert rec["access"] == "new" and rec["refresh"] == "rt" and rec["subject"] == "abc"
 
 
 def test_anthropic_subscription_is_refused():
@@ -137,10 +140,10 @@ def test_chatgpt_provider_streams_responses_api():
     assert (c.usage.input, c.usage.cache_read, c.usage.output) == (200, 1000, 7)
     assert calls == ["Bearer t1", "Bearer t2"]  # 401 → refreshed once
     b = seen["body"]
-    assert b["instructions"] == "SYS" and b["store"] is False and b["prompt_cache_key"] == p.session
+    assert b["instructions"] == "SYS" and b["store"] is False and b["stream"]
     assert [i["role"] for i in b["input"]] == ["user", "assistant", "user"]
     assert b["input"][1]["content"][0]["type"] == "output_text"
-    assert seen["headers"]["chatgpt-account-id"] == "acct_1"
+    assert "chatgpt-account-id" not in seen["headers"]
 
 
 def test_providers_list_marks_accounts(tmp_path):
@@ -148,7 +151,48 @@ def test_providers_list_marks_accounts(tmp_path):
 
     from test_host import Pipe
 
-    auth.save("chatgpt", {"access": "a", "refresh": "r", "account": "x", "who": "me", "expires": 9e9})
+    auth.save("chatgpt", {"access": "a", "refresh": "r", "client_id": "issued", "subject": "x", "who": "me", "expires": 9e9})
     provs = {p["id"]: p for p in Host(out=Pipe(), state_dir=str(tmp_path)).providers()}
     assert provs["chatgpt"]["ready"] and provs["chatgpt"]["subscription"] and provs["chatgpt"]["account"] == "chatgpt"
     assert provs["anthropic"]["account"] is None
+
+
+def test_plan_is_pinned_and_requires_completion():
+    from infinite.providers.chatgpt import ChatGPT
+    from infinite.providers.base import ProviderError
+    with pytest.raises(ValueError):
+        ChatGPT(base_url="https://example.com")
+    def handler(req):
+        assert req.url.host == "api.openai.com"
+        if req.url.path.endswith("models"):
+            return httpx.Response(200, json={"models": [
+                {"slug":"live","visibility":"list"}, {"slug":"hidden","visibility":"hide"}]})
+        return httpx.Response(200, content=sse([{"type":"response.output_text.delta","delta":"done maybe"}]))
+    p = ChatGPT(token=lambda *_: {"access":"x"}, client=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert p.models() == ["live"]
+    with pytest.raises(ProviderError):
+        list(p.stream("system", [Msg("user","task")]))
+
+
+def test_no_identity_or_plan_downgrade():
+    with pytest.raises(RuntimeError):
+        auth._grant({"scope": "openid", "access_token":"a"}, {})
+    with pytest.raises(RuntimeError):
+        auth._identity(ID, "issued", "wrong")
+    from infinite.providers import make
+    with pytest.raises(ValueError):
+        make("openrouter", base_url="https://example.com")
+
+
+def test_stream_error_cannot_apply_pending_mutation(tmp_path):
+    from infinite.agent import Agent
+    from infinite.providers.chatgpt import ChatGPT
+    from infinite.tools import Context, Registry, default_toolsets
+    def handler(req):
+        return httpx.Response(200, content=sse([
+            {"type":"response.output_text.delta","delta":"write bad <<E\nx\nE\n"},
+            {"type":"response.failed","error":{"message":"quota exceeded"}}]))
+    p = ChatGPT("live", token=lambda *_: {"access":"x"}, client=httpx.Client(transport=httpx.MockTransport(handler)))
+    reg = Registry(default_toolsets(), Context(cwd=str(tmp_path)))
+    run = Agent(p, reg, state_dir=str(tmp_path)).run("task")
+    assert run.status == "error" and not (tmp_path / "bad").exists() and run.usage.estimated

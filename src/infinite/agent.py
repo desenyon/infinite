@@ -41,16 +41,22 @@ class RunResult:
 
 @dataclass
 class Limits:
-    """Hard per-run caps. A run that reaches one stops with status "limit" before the next call."""
+    """Estimated reservations before a call, reconciled against returned usage."""
     max_cost: float | None = None  # USD; needs a priced model (or INFINITE_PRICE)
     max_tokens: int | None = None  # prompt + output, for unpriced/local models
 
-    def hit(self, ledger: Ledger) -> str | None:
-        c = ledger.cost()
-        if self.max_cost is not None and c is not None and c >= self.max_cost:
-            return f"cost cap ${self.max_cost:.2f} reached (${c:.4f})"
+    def hit(self, ledger: Ledger, provider, prompt, output, ttl):
+        if self.max_cost is not None:
+            rates = pricing.rates(provider.model, ttl)
+            if not rates or provider.name == "chatgpt":
+                return "cost cap requires a priced API model"
+            reserve = (max(rates[:3]) * prompt + rates[3] * output) / 1e6
+            if (ledger.cost() or 0) + reserve > self.max_cost:
+                return f"cost cap USD {self.max_cost:.4f} would be exceeded"
+        if self.max_tokens is not None and provider.name == "chatgpt":
+            return "token cap cannot be enforced on this plan connection"
         used = ledger.usage.prompt + ledger.usage.output
-        if self.max_tokens is not None and used >= self.max_tokens:
+        if self.max_tokens is not None and used + prompt + output > self.max_tokens:
             return f"token cap {self.max_tokens:,} reached ({used:,})"
         return None
 
@@ -150,29 +156,33 @@ class Agent:
         failed = False
         tail: list[str] = []
 
-        def handle(actions: list[dsl.Action]):
+        def handle(actions: list[dsl.Action], streaming=False):
             nonlocal ran, final, failed
             while ran < len(actions) and not (final or failed):
                 if self.cancel.is_set():
                     abort.set()
                     return
                 a = actions[ran]
+                # Only speculate on read-only observations. Never commit a partial response.
+                if streaming and a.name not in {"read", "lines", "objects", "ls"}:
+                    return
                 if a.partial:
                     return
                 ran += 1
                 if a.name in ("done", "ask"):
                     final = (a.name, a.argstr)
-                    abort.set()  # anything after done/ask is ignored: stop paying for it
+                    if provider.name != "chatgpt":
+                        abort.set()
                     return
                 self.emit("action", {"index": ran, "command": a.raw})
                 r: Result = self.registry.execute(a)
                 sent = tokens.count(r.text)
                 ledger.observation(r.raw_tokens or sent, sent)
-                ledger.result(ran, a.raw, r.ok, sent, r.raw_tokens or sent, r.text)
+                ledger.result(ran, a.raw, r.ok, sent, r.raw_tokens or sent, r.text, verified=r.verified)
                 blocks.append(Block(ran, a.raw, r.text, r.ok, r.images, r.stale_key))
                 self.emit("result", {"index": ran, "command": a.raw, "ok": r.ok, "text": r.text,
                                      "raw_tokens": r.raw_tokens, "tokens": sent,
-                                     "images": len(r.images)})
+                                     "images": len(r.images), "verified": r.verified})
                 if r.ok and r.replay:
                     trajectory.append(r.replay)
                 if not r.ok:
@@ -200,16 +210,16 @@ class Agent:
             self.emit("delta", {"text": item})
             if not (final or failed):
                 streamed.extend(parser.feed(item))
-                handle(streamed)
+                handle(streamed, streaming=True)
 
         assert comp is not None
         parsed = dsl.parse(buf, commands)
         actions = parsed.actions
         if not (final or failed):
             truncated = comp.stop not in NATURAL_STOPS
-            if truncated and actions and actions[-1].name not in ("done", "ask") and ran < len(actions):
-                actions[-1].partial = True
-                tail.append("[output limit hit; last command dropped: send fewer/shorter commands]")
+            if truncated and ran < len(actions):
+                actions[ran].partial = True
+                tail.append("[output limit hit, pending operations dropped]")
             handle(actions)
             if ran < len(actions) and actions[ran].partial:
                 tail.append("[unterminated heredoc/fence ignored]")
@@ -244,7 +254,7 @@ class Agent:
         route, model = ("native", "on-device") if direct else (self.provider.name, self.provider.model)
         ledger = Ledger(os.path.join(self.state_dir, "runs"), task, route, model,
                         budget=self.budget,
-                        cost_fn=lambda u: pricing.cost(self.provider.model, u, self.cache_ttl))
+                        cost_fn=lambda u: None if route == "chatgpt" else pricing.cost(self.provider.model, u, self.cache_ttl))
         if cont:
             system, history = self.session
             history.add_user(prompts.follow_up(task, context))
@@ -266,7 +276,7 @@ class Agent:
             result = self.registry.execute(direct)
             status = "interrupted" if self.cancel.is_set() else "done" if result.verified else "error"
             answer = result.text
-            ledger.result(1, direct.raw, result.ok, 0, 0, answer)
+            ledger.result(1, direct.raw, result.ok, 0, 0, answer, verified=result.verified)
             ledger.event("native", operation=direct.name, verified=result.verified)
             ledger.finish(status, answer)
             self.emit("result", {"index": 1, "command": direct.raw, "text": answer,
@@ -287,11 +297,12 @@ class Agent:
             for n in range(1, self.max_steps + 1):
                 if self.cancel.is_set():
                     raise KeyboardInterrupt
-                why = self.limits.hit(ledger)
+                ctx_est = history.estimate()
+                why = self.limits.hit(ledger, self.provider, tokens.count(system) + ctx_est + 64,
+                                      self.max_output, self.cache_ttl)
                 if why:
                     status, answer = "limit", why
                     break
-                ctx_est = history.estimate()
                 self.emit("step", {"n": n, "context": ctx_est, "budget": self.budget})
                 out = self._step(system, history, commands, ledger, trajectory)
                 ledger.step(out.comp.usage, out.latency, [a.raw for a in out.actions], ctx_est,
@@ -334,8 +345,11 @@ class Agent:
                     ledger.event("compact", **stats)
                     self.emit("compact", stats)
         except (KeyboardInterrupt, InterruptedError):
+            ledger.usage.estimated = True
             status, answer = "interrupted", "stopped by user"
         except Exception as e:
+            ledger.usage.estimated = True
+            ledger.unknown = True
             status, answer = "error", f"{type(e).__name__}: {e}"
         ledger.finish(status, answer)
 

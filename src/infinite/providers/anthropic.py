@@ -83,5 +83,8 @@ class Anthropic(Provider):
         text = "".join(parts)
         if abort is not None and abort.is_set():
             stop = "aborted"
+            usage.estimated = True
             usage.output = max(usage.output, tokens.count(text))
+        if not stop:
+            raise ProviderError("Stream ended without a completion marker")
         yield Completion(text, usage, stop)

@@ -19,13 +19,15 @@ class Usage:
     cache_read: int = 0
     cache_write: int = 0
 
+    estimated: bool = False
+
     @property
     def prompt(self) -> int:
         return self.input + self.cache_read + self.cache_write
 
     def __add__(self, o: "Usage") -> "Usage":
         return Usage(self.input + o.input, self.output + o.output,
-                     self.cache_read + o.cache_read, self.cache_write + o.cache_write)
+                     self.cache_read + o.cache_read, self.cache_write + o.cache_write, self.estimated or o.estimated)
 
 
 @dataclass

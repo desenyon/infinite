@@ -25,9 +25,10 @@ class Ledger:
         self.sent_obs = 0  # observation tokens actually placed in context
         self.cost_fn = cost_fn  # priced per step, so a mid-run model switch is billed correctly
         self.money = 0.0
-        self.priced = False
+        self.priced = provider == "native"
+        self.unknown = False
         self.t0 = time.time()
-        self._f = open(self.path, "a", buffering=1)  # line-buffered: tailers see whole events
+        self._f = os.fdopen(os.open(self.path, os.O_CREAT | os.O_WRONLY | os.O_EXCL, 0o600), "w", buffering=1)  # line-buffered: tailers see whole events
         self._write({"type": "start", "task": task, "provider": provider, "model": model,
                      "budget": budget, "t": self.t0})
 
@@ -36,23 +37,25 @@ class Ledger:
         self._f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
 
     def cost(self) -> float | None:
-        return self.money if self.priced else None
+        return self.money if self.priced and not self.unknown else None
 
     def step(self, usage: Usage, latency: float, actions: list[str], context_est: int,
              first_token: float = 0.0, stop: str | None = None, tail: str = ""):
         self.steps += 1
         self.usage = self.usage + usage
         c = self.cost_fn(usage) if self.cost_fn else None
-        if c is not None:
+        if c is None:
+            self.unknown = True
+        else:
             self.money += c
             self.priced = True
         self._write({"type": "step", "n": self.steps, "usage": asdict(usage), "latency": round(latency, 3),
                      "first_token": round(first_token, 3), "stop": stop, "actions": actions,
                      "context_est": context_est, "cost": self.cost(), "tail": tail})
 
-    def result(self, index: int, command: str, ok: bool, sent: int, raw: int, text: str):
+    def result(self, index: int, command: str, ok: bool, sent: int, raw: int, text: str, verified=False):
         self._write({"type": "result", "step": self.steps + 1, "index": index, "command": command[:2000],
-                     "ok": ok, "tokens": sent, "raw_tokens": raw, "text": text[:PREVIEW]})
+                     "ok": ok, "verified": verified, "tokens": sent, "raw_tokens": raw, "text": text[:PREVIEW]})
 
     def observation(self, raw: int, sent: int):
         self.raw_obs += max(raw, sent)

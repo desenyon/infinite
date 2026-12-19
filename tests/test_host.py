@@ -226,6 +226,8 @@ def test_prewarm_is_throttled_and_env_updates(tmp_path, monkeypatch):
     msg = {"type": "prepare", "provider": "anthropic", "cwd": str(tmp_path), "toolsets": ""}
     h.prepare(msg)
     h.prepare(msg)
+    assert not warms
+    h.prepare({**msg, "provider": "ollama"})
     assert len(warms) == 1 and "emitting commands" in warms[0]
     monkeypatch.delenv("INFINITE_TEST_API_KEY", raising=False)
     h.handle({"type": "env", "vars": {"INFINITE_TEST_API_KEY": "x", "HOME": "/nope"}})
@@ -255,3 +257,16 @@ def test_live_glance_on_this_mac(tmp_path):
     t0 = time.monotonic()
     g = ax_macos.glance(ctx, app.processIdentifier(), deep=True)
     assert g and g["header"].startswith("Frontmost app when invoked:") and time.monotonic() - t0 < 3
+
+
+def test_limits_and_account_binding(tmp_path):
+    h, out = host(tmp_path, ["done first", "done wrong"])
+    start(h, tmp_path, api_key="one")
+    h.worker.join(2)
+    start(h, tmp_path, follow_up=True, max_tokens=1, api_key="one", mode="confirm")
+    h.worker.join(2)
+    assert h.agent.limits.max_tokens == 1 and h.session_reg.ctx.confirm
+    assert [m["status"] for m in out.msgs if m["type"] == "finish"] == ["done", "limit"]
+    start(h, tmp_path, follow_up=True, api_key="two")
+    assert "new session" in out.wait("error")["message"]
+    h.end_session()

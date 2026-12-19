@@ -59,7 +59,7 @@ def test_token_cap_stops_before_the_next_call(tmp_path):
     f = Fake(["$ echo " + "x" * 400] * 20)
     r = agent(tmp_path, f, limits=Limits(max_tokens=1500)).run("t")
     assert r.status == "limit" and "token cap" in r.answer
-    assert r.usage.prompt + r.usage.output >= 1500 and len(f.calls) < 20
+    assert r.usage.prompt + r.usage.output <= 1500 and not f.calls
 
 
 def test_cost_cap(tmp_path, monkeypatch):
@@ -117,7 +117,8 @@ def test_follow_up_reuses_history_and_cache(tmp_path):
     assert f.calls[-1][1][0].text.startswith("Task: other")
 
 
-def test_host_follow_up_cascade_and_reset(tmp_path):
+def test_host_follow_up_cascade_and_reset(tmp_path, monkeypatch):
+    monkeypatch.setenv("INFINITE_PRICE", "1,1,1,1")
     out = Pipe()
     scripts = {None: ["$ false", "$ false"], "big": ["done fixed", "$ echo again", "done second"]}
     fakes = {}

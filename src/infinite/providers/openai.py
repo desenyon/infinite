@@ -10,7 +10,7 @@ import threading
 from typing import TYPE_CHECKING, Iterator
 
 from .. import tokens
-from .base import Completion, Msg, Provider, Usage, client as _client, post_json, stream_sse
+from .base import ProviderError, Completion, Msg, Provider, Usage, client as _client, post_json, stream_sse
 
 if TYPE_CHECKING:
     import httpx
@@ -85,7 +85,10 @@ class OpenAICompat(Provider):
                 usage = Usage(max(u.get("prompt_tokens", 0) - cached, 0), u.get("completion_tokens", 0), cached, 0)
         text = "".join(parts)
         if not got_usage:  # server ignored stream_options or the stream was aborted: estimate
-            usage = Usage(tokens.count(system) + sum(tokens.count(m.text) for m in msgs), tokens.count(text))
+            usage = Usage(tokens.count(system) + sum(tokens.count(m.text) for m in msgs), tokens.count(text), estimated=True)
         if abort is not None and abort.is_set():
             stop = "aborted"
+            usage.estimated = True
+        if not stop:
+            raise ProviderError("Stream ended without a completion marker")
         yield Completion(text, usage, stop)

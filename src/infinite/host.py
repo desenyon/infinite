@@ -43,7 +43,7 @@ def _default(o):
 
 
 LABELS = {"anthropic": "Anthropic", "openai": "OpenAI", "ollama": "Ollama", "lmstudio": "LM Studio",
-          "vllm": "vLLM", "openrouter": "OpenRouter", "chatgpt": "ChatGPT", "github": "GitHub Models"}
+          "vllm": "vLLM", "openrouter": "OpenRouter", "chatgpt": "ChatGPT", "native": "Native"}
 
 
 class Turn(threading.Event):
@@ -57,6 +57,8 @@ class Host:
         self.out = out or sys.stdout
         self.make_provider = make_provider  # tests inject scripted providers
         self.closed = False
+        self.revision = 0
+        self.connecting = False
         self.lock = threading.Lock()
         self.state = os.path.abspath(os.path.expanduser(
             state_dir or os.environ.get("INFINITE_HOME") or "~/.infinite"))
@@ -102,7 +104,7 @@ class Host:
         for name, (kind, url, key_env, model_env, fallback) in PRESETS.items():
             local = name == "native" or url.startswith("http://localhost")
             account = name if name in auth.ACCOUNTS else None
-            connected = bool(linked.get(name)) or (name == "github" and bool(os.environ.get("GITHUB_TOKEN")))
+            connected = bool(linked.get(name))
             has_key = bool(keys.get(name) or (key_env and os.environ.get(key_env))) or connected
             if name == "native":
                 ready = True
@@ -124,16 +126,32 @@ class Host:
 
         self.send("accounts", accounts=auth.status(), refused=auth.REFUSED)
 
-    def login(self, name: str):
+    def login(self, name: str, disconnect=False, new=False):
         from . import auth
+
+        if self.busy or self.connecting:
+            self.send("login_done", account=name, ok=False, error="Wait for the current task to finish.")
+            return
+        self.connecting = True
+        self.end_session()
 
         def run():
             try:
-                info = auth.login(name, opener=lambda url: self.send("login_url", account=name, url=url))
+                def opener(url):
+                    self.send("login_url", account=name, url=url)
+                if disconnect:
+                    auth.logout(name)
+                    info = {}
+                elif new and name == "chatgpt":
+                    info = auth.login_chatgpt(opener, new=True)
+                else:
+                    info = auth.login(name, opener=opener)
                 self.send("login_done", account=name, ok=True, **info)
             except BaseException as e:
                 self.send("login_done", account=name, ok=False, error=str(e))
             self.provider_cache.clear()
+            self.revision += 1
+            self.connecting = False
             self.accounts()
             self._probe_local()
 
@@ -219,6 +237,8 @@ class Host:
         name = msg.get("provider") or "anthropic"
         if self.make_provider:
             return self.make_provider(msg)
+        if name in {"chatgpt", "openrouter"}:
+            return make(name, msg.get("model"), msg.get("base_url"), api_key=msg.get("api_key"))
         if name == "demo":
             return demo.provider(float(msg.get("pace", 0.012)))
         key = (name, msg.get("model") or None, msg.get("base_url") or None, msg.get("api_key") or None,
@@ -264,7 +284,7 @@ class Host:
     def prepare(self, msg: dict):
         """Called while the user types: build the run's registry, read the frontmost app and warm the
         model, so pressing Enter goes straight to the first token."""
-        if self.busy:
+        if self.busy or self.connecting:
             return
         cwd = os.path.abspath(os.path.expanduser(msg.get("cwd") or "~"))
         key = (cwd, tuple(self._toolsets(msg)), int(msg.get("context_pid") or 0), bool(msg.get("yolo")))
@@ -281,7 +301,7 @@ class Host:
         g = (self.prepared or {}).get("glance")
         name = msg.get("provider") or "anthropic"
         warm = None
-        if name != "demo":
+        if name in {"ollama", "lmstudio", "vllm"} and not msg.get("base_url"):
             wkey = (name, msg.get("model"), msg.get("base_url"), msg.get("cache_ttl", "5m"))
             ttl = 240 if name == "anthropic" else 60
             if time.monotonic() - self.warmed.get(wkey, -1e9) > ttl:
@@ -301,18 +321,35 @@ class Host:
         key = (cwd, tuple(self._toolsets(msg)), int(msg.get("context_pid") or 0), bool(msg.get("yolo")))
         with self.prep_lock:
             p, self.prepared = self.prepared, None
-        if p and p["key"] == key and time.monotonic() - p["t"] < 120:
+        if p and p["key"] == key and time.monotonic() - p["t"] < 2:
             return p["reg"], p["glance"]
         if p:
             p["reg"].close()
         return None
 
+    def _identity(self, msg):
+        from . import auth
+        import hashlib
+        account = msg.get("provider", "anthropic")
+        fields = ("provider", "model", "base_url", "api_key", "cache_ttl", "cascade", "escalate_after",
+                  "toolsets", "cwd", "yolo", "budget", "result_budget")
+        values = [msg.get(key) for key in fields]
+        if account in auth.ACCOUNTS:
+            record = auth.get(account) or {}
+            values.extend(record.get(key) for key in ("subject", "client_id", "key"))
+        values.extend([self.revision, repr(Policy.effective(self.state))])
+        return hashlib.sha256(json.dumps(values).encode()).digest()
+
     def start(self, msg: dict):
-        if self.busy:
-            self.send("error", message="a task is already running")
+        if self.busy or self.connecting:
+            self.send("error", message="a task or account change is already running")
             return
         if msg.get("follow_up") and self.agent and self.agent.session:
-            return self._follow_up(msg)
+            merged = {**self.config, **msg}
+            if self._identity(merged) != self.identity:
+                self.send("error", message="Provider, account, workspace or policy changed. Start a new session.")
+                return
+            return self._follow_up(merged)
         from . import demo
 
         name = msg.get("provider") or "anthropic"
@@ -337,7 +374,7 @@ class Host:
         self.answer = [threading.Event(), ""]
         hit = self._take_prepared(msg, cwd)
         reg, g = hit if hit else (self._registry(msg, cwd), None)
-        context = self._context(reg, g, task, msg, name, hit is not None)
+        context = "" if direct or name == "native" else self._context(reg, g, task, msg, name, hit is not None)
         reg.ctx.confirm = msg.get("mode") == "confirm"
 
         policy = reg.ctx.policy
@@ -352,6 +389,8 @@ class Host:
                            ask_user=self._ask, cache_ttl=msg.get("cache_ttl", "5m"),
                            cascade=Cascade(strong, after=int(msg.get("escalate_after", 2))) if strong else None,
                            limits=limits)
+        self.config = {k: v for k, v in msg.items() if k not in {"task", "context_pid", "api_key"}}
+        self.identity = self._identity(msg)
         self.session_reg = reg
         self._launch(task, context, use_macros=name != "demo" and not msg.get("no_macros"))
 
@@ -379,9 +418,26 @@ class Host:
             return
         self.answer = [threading.Event(), ""]
         reg = self.session_reg
+        from .tools.objects import resolve_request
+        agent = self.agent
+        if agent.base_provider.name == "native" and msg.get("provider") != "native" and not resolve_request(task):
+            try:
+                agent.base_provider = agent.provider = self._provider(msg)
+                if msg.get("cascade"):
+                    agent.cascade = Cascade(self._provider({**msg, "model": msg["cascade"]}))
+            except ValueError as e:
+                self.send("error", message=str(e))
+                return
+        reg.ctx.confirm |= msg.get("mode") == "confirm"
+        for field in ("max_cost", "max_tokens", "max_steps", "max_output"):
+            value = _num(msg.get(field), float if field == "max_cost" else int)
+            obj = agent.limits if field in ("max_cost", "max_tokens") else agent
+            old = getattr(obj, field)
+            if value is not None:
+                setattr(obj, field, min(old, value) if old is not None else value)
         g = None
         pid = int(msg.get("context_pid") or 0)
-        if pid and (msg.get("provider") or "anthropic") != "demo":
+        if pid and msg.get("provider") not in ("demo", "native") and not resolve_request(task):
             g = self._glance(reg, pid)
         context = self._context(reg, g, task, {}, "", False) if g else ""
         self._launch(task, context, use_macros=False, follow_up=True)
@@ -473,19 +529,23 @@ class Host:
         elif t == "env":
             allowed = {k: str(v) for k, v in (msg.get("vars") or {}).items()
                        if k == "PATH" or k.endswith("_API_KEY") or k.startswith("INFINITE_")}
+            if any(os.environ.get(k) != v for k, v in allowed.items()):
+                self.revision += 1
             os.environ.update(allowed)
             self.provider_cache.clear()
             threading.Thread(target=self._probe_local, daemon=True).start()
         elif t == "accounts":
             threading.Thread(target=self.accounts, daemon=True).start()
-        elif t == "login":
-            self.login(str(msg.get("account", "")))
-        elif t == "logout":
-            from . import auth
-
-            auth.logout(str(msg.get("account", "")))
-            self.provider_cache.clear()
-            threading.Thread(target=lambda: (self.accounts(), self._probe_local()), daemon=True).start()
+        elif t in ("login", "logout"):
+            self.login(str(msg.get("account", "")), t == "logout", bool(msg.get("new")))
+        elif t == "models":
+            def models():
+                try:
+                    provider = self._provider({"provider": "chatgpt"})
+                    self.send("models", provider="chatgpt", choices=provider.choices())
+                except Exception as e:
+                    self.send("models", provider="chatgpt", choices=[], error=str(e))
+            threading.Thread(target=models, daemon=True).start()
         elif t == "reset":
             if not self.busy:
                 self.end_session()
@@ -531,9 +591,13 @@ class Host:
 
 def _num(v, kind=float):
     try:
-        return kind(v) if v not in (None, "", 0, "0") else None
-    except (TypeError, ValueError):
-        return None
+        import math
+        if v in (None, ""):
+            return None
+        number = kind(v)
+        return number if math.isfinite(number) and number >= 0 else 0
+    except (TypeError, ValueError, OverflowError):
+        return 0
 
 
 def main(state_dir: str | None = None) -> int:
