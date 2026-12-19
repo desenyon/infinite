@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds Infinite.app (menu bar app + native UI) around the Python agent backend.
 #   ./build.sh            release build into app/build/Infinite.app
-#   ./build.sh --install  also copy to ~/Applications
+#   ./build.sh --install  move into ~/Applications and preserve the previous version
 #   INFINITE_BIN=/path/to/infinite ./build.sh   use an external backend instead
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -10,6 +10,11 @@ VERSION="$(sed -n 's/^__version__ = "\(.*\)"/\1/p' "$ROOT/src/infinite/__init__.
 BUILD="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1)"
 BACKEND="${INFINITE_BIN:-}"
 APP="${INFINITE_BUILD_DIR:-build}/Infinite.app"
+
+if [[ -e "$APP" && "$APP" -ef "$HOME/Applications/Infinite.app" ]]; then
+  echo "Use a staging directory and --install to preserve your installed app." >&2
+  exit 1
+fi
 
 swift build -c release
 BIN="$(swift build -c release --show-bin-path)/Infinite"
@@ -41,8 +46,5 @@ codesign --force --sign - --identifier dev.infinite.app "$APP" >/dev/null
 echo "built $APP ($VERSION, backend: ${BACKEND/#$HOME/~})"
 
 if [[ "${1:-}" == "--install" ]]; then
-  mkdir -p "$HOME/Applications"
-  rm -rf "$HOME/Applications/Infinite.app"
-  cp -R "$APP" "$HOME/Applications/"
-  echo "installed ~/Applications/Infinite.app"
+  bash scripts/install.sh "$APP"
 fi
