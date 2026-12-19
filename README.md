@@ -28,25 +28,26 @@ Chromium is optional and installed separately. The local build bundles Python an
 
 ## Say “Hey Infinite”
 
-Infinite starts in the notch without opening the keyboard panel. Build with a macOS 26 or newer SDK. Select **Set up Hey Infinite** in the notch, turn on **Hey Infinite** under Voice, and grant Infinite microphone access. Hands-free requires macOS 26+ with installed English speech assets. The microphone symbol indicates active listening. Select **Mute Hey Infinite** or say “Hey Infinite, stop listening” to turn it off. Background recognition runs on this Mac, uses energy and consumes no model quota. Anyone nearby can trigger the wake phrase.
+Infinite starts as a floating blue infinity symbol above a compact task label. Drag the symbol between displays. Click it to open your sessions. Build with a macOS 26 or newer SDK. Select **Hey Infinite…** in the session list, turn on **Hey Infinite** under Voice, and grant Infinite microphone access. Hands-free requires macOS 26+ with installed English speech assets. The microphone symbol indicates active listening. Select **Mute Hey Infinite** or say “Hey Infinite, stop listening” to turn it off. Background recognition runs on this Mac, uses energy and consumes no model quota. Anyone nearby can trigger the wake phrase.
 
 - Say “Hey Infinite, show my sessions”, “new Infinite”, “switch to Infinite two”, “pull out”, “open settings”, “stop task” or “cancel”. Repeat the wake phrase for each command. These controls run locally.
 - **Speak** takes one command without enabling hands-free. Hold ⌥ Space to send on release. Tap it to type and press ⌘ R for recent tasks. The mic inside the keyboard panel dictates a draft for review. Older supported Macs need on-device dictation and Speech Recognition permission for manual speech.
-- After a pause, a spoken task goes to the selected provider and can use its quota. Voice requests use Confirm mode, disable pointer and code, and omit automatic window sharing. Check the waiting row to review a change. Switching between spoken submissions and keyboard tasks starts a fresh conversation context. Typed drafts stay intact.
+- After “Hey Infinite” or **Speak**, pause as long as needed. Say “send it” as a separate sentence or click ↑ to finish. Use the pencil to correct text in the composer before running it. Exact local controls can run immediately. Choose **After 4 seconds** in Voice settings to send automatically after quiet. The selected provider can use its quota on submission.
+- Choose **Long-form speech** for conversational requests or **Quick dictation** for short commands. Infinite uses the other local recognizer if your preferred assets are unavailable. Voice requests use Confirm mode, disable pointer and code, and omit automatic window sharing. Check the waiting row to review a change. Switching between spoken submissions and keyboard tasks starts a fresh conversation context. Typed drafts stay intact.
 
-[Watch the listening animation](Developer/Previews/Astra.mp4) · [Plan](Developer/PLAN.md) · [Decisions](Developer/ARCHITECTURE.md) · [Verification](Developer/STATUS.md) · [Changelog](Developer/CHANGELOG.md)
+[Watch the floating animation](Developer/Previews/Astra.mp4) · [Plan](Developer/PLAN.md) · [Decisions](Developer/ARCHITECTURE.md) · [Verification](Developer/STATUS.md) · [Changelog](Developer/CHANGELOG.md)
 
-## The notch
+## Floating controls
 
-Click the black strip at the top of the display. **+** creates a separate conversation with its own host, graph, approvals and browser. Each numbered row reopens that session. The highlight marks the selection. Blue activity means working, amber needs attention and a checkmark means finished. The square stops only that task. Closing an idle row ends that session. The files, account and Mac are still shared. Give concurrent tasks separate output paths.
+Select the floating infinity symbol. Right-click the menu bar icon and choose **Center Infinite** to restore its position. **+** creates a separate conversation with its own host, graph, approvals and browser. Each numbered row reopens that session. The highlight marks the selection. Blue activity means working, amber needs attention and a checkmark means finished. The square stops only that task. Closing an idle row ends that session. The files, account and Mac are still shared. Give concurrent tasks separate output paths.
 
-The composer collapses when a task starts. To keep it visible, turn on **Settings → Agent → Keep panel open**. Progress and review requests update the notch locally, with no model polling or routing calls.
+The composer collapses when a task starts. To keep it visible, turn on **Settings → Agent → Keep panel open**. Progress and review requests update the floating label locally, with no model polling or routing calls.
 
 Click the minimize icon in a row, choose the items and confirm. **Apps** hides all windows of selected apps. **Windows** minimizes individual supported windows and requires Accessibility. Use **Pull out** to restore the group and return desktop control to that Infinite. Normal quit attempts restoration. After a crash, reopen hidden apps or minimized windows from the Dock.
 
 Only the selected, unparked session can start desktop-dependent commands. File operations, model requests and isolated headless browser work can continue in the background. Desktop commands wait locally. Already running actions can finish. This does not create a separate desktop or guarantee every app will keep running when hidden. The cursor remains off by default.
 
-To request Accessibility for the exact build, launch it with `open -n app/build/Infinite.app --args --accessibility` or use Grant in Settings. Choose Infinite under **System Settings → Privacy & Security → Accessibility**. If needed, add the correct app with **+**. A new ad hoc build may require reauthorization.
+To install an update, quit Infinite and run `bash app/build.sh --install`. The previous bundle moves to `~/Library/Application Support/Infinite/Previous Builds/`. Open `~/Applications/Infinite.app` and use **Settings → Voice → Show in Finder** to identify the running copy. Use **Grant** beside Microphone or Accessibility. Choose Infinite under **System Settings → Privacy & Security → Accessibility**. If needed, add the correct app with **+**. A new ad hoc build may require reauthorization.
 
 [Notch preview and verification](docs/audit/notch.md) · [Implementation plan](docs/superpowers/plans/2026-12-18-notch.md)
 

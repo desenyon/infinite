@@ -28,3 +28,10 @@
 ### Preview validation
 
 - Verified the signed development build, isolated native and ChatGPT app run, speech replays and inactive launch. Recorded the measured delays, token counts and remaining hardware checks in [Status](STATUS.md).
+
+### Floating control and persistent speech
+
+- Replaced the wide black strip with a [draggable infinity orb](Previews/Companion.png), compact task title and stop control. The panel remembers placement, avoids the menu bar and Dock, and expands within the current display. Right-click the menu bar icon for **Center Infinite**.
+- Added [transcript review](Previews/Listening.png), user-selectable recognition and optional automatic submission after four seconds of quiet. The default waits for the send button or a separate “send it”. Added audio interruption recovery and a stricter check against “do not send it”.
+- Added real-time tests with an 8.2-second pause, a two-voice comparison script, and geometry tests covering 144 cases.
+- Added a running-copy path and permission controls to Settings. The installer moves the signed app and archives older builds. Launching with `--permission-status` reports the installed copy’s permission state without printing audio, text or credentials.

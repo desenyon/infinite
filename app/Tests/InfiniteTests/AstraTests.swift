@@ -7,6 +7,22 @@ import Testing
 func renderVoice() throws {
     let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["INFINITE_RENDER_NOTCH"]!)
         .deletingLastPathComponent()
+    let speaking = VStack(spacing: -2) {
+        InfiniteOrb(active: true, level: 0.61, still: 0.36)
+        FloatingLabel(title: "Find my notes from yesterday and summarize the meeting.", lines: 3) {
+            OrbControl(icon: "xmark", title: "Cancel", perform: {})
+            OrbControl(icon: "pencil", title: "Edit", perform: {})
+            OrbControl(icon: "arrow.up", title: "Send", perform: {})
+        }
+    }
+    .frame(width: 340, height: 124)
+    .padding(12)
+    .foregroundStyle(Theme.text).environment(\.colorScheme, .dark).buttonStyle(.plain)
+    .background(Color(hex: 0x42425E))
+    let preview = ImageRenderer(content: speaking)
+    preview.scale = 2
+    let bitmap = NSBitmapImageRep(cgImage: try #require(preview.cgImage))
+    try #require(bitmap.representation(using: .png, properties: [:])).write(to: folder.appendingPathComponent("listening.png"))
     let frames = ProcessInfo.processInfo.environment["INFINITE_FRAMES"] == nil ? 1 : 96
     for frame in 0..<frames {
         let phase = Double(frame) / 96
