@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import os
 import queue
-import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -322,9 +321,13 @@ class Agent:
         from .tools.fs import initial_read
         from .tools.web import initial_open
         answer_only = False
-        seed = None
+        seed, wants_answer = None, False
         if route not in {"demo", "native"}:
-            seed = initial_read(task, self.registry.ctx) or initial_open(task)
+            document = initial_read(task, self.registry.ctx)
+            if document:
+                seed, wants_answer = document
+            else:
+                seed = initial_open(task)
         try:
             for n in range(1, self.max_steps + 1):
                 if self.cancel.is_set():
@@ -344,8 +347,7 @@ class Agent:
                         break
                     history.add_assistant(seed.raw)
                     history.add_results([block])
-                    if (seed.name == "read" and result.data.get("complete")
-                            and re.search(r" and return (?:only|just) [\w ,'-]+[.?]?$", task, re.I)):
+                    if wants_answer and result.data.get("complete"):
                         answer_only = True
                         system = prompts.ANSWER
                     ctx_est = history.estimate()

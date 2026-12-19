@@ -290,3 +290,15 @@ def test_partial_file_still_supports_paging(tmp_path):
     agent, prov, reg = make(tmp_path, ["read team.txt 5000:", "done x"])
     result = agent.run("Read team.txt and return just the last line.")
     assert result.answer == "x" and len(prov.calls) == 2
+
+
+def test_named_file_questions_are_read_only_and_unambiguous(tmp_path):
+    from infinite.tools.fs import initial_read
+    (tmp_path / "work.csv").write_text("name,role\nDawn,engineer")
+    agent, prov, reg = make(tmp_path, ["Dawn"])
+    r = agent.run("Who is the engineer in work.csv?")
+    assert r.answer == "Dawn" and r.steps == 1
+    assert "Dawn,engineer" in prov.calls[0][1][-1].text
+    for text in ("What is in work.csv and other.csv?", "What is in work.csv? Do not share.",
+                 "Which local files in work.csv are private?", "What is in ../work.csv?"):
+        assert initial_read(text, reg.ctx) is None

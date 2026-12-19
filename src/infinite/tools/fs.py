@@ -20,10 +20,21 @@ def _path(ctx: Context, p: str) -> str:
     return os.path.normpath(os.path.join(ctx.cwd, os.path.expanduser(p)))
 
 
-def initial_read(task: str, ctx: Context) -> Action | None:
-    """Seed a model turn only for explicit reads of one small, local document."""
-    match = re.fullmatch(r'read ("[\w .+-]+"|[\w+-][\w.+-]*) and (?:return|summarize|extract|write|identify|list|tell|calculate) .+', task, re.I)
-    if not match:
+DOCUMENT = r'(?:"[\w .+-]+"|[\w+-][\w.+-]*)'
+REQUEST = re.compile(rf'read ({DOCUMENT}) and (return|summarize|extract|write|identify|list|tell|calculate) (.+)', re.I)
+QUESTION = re.compile(rf'(?:which|what|who|how many|how much) [\w ,-]+? (?:in|from) ({DOCUMENT})'
+                      r"(?: [\w ,%$'-]+)?\?(?: (?:only|just) [\w ,'-]+\.?)?", re.I)
+
+
+def initial_read(task: str, ctx: Context) -> tuple[Action, bool] | None:
+    """Return a named document read and whether the task asks only for an answer."""
+    if match := REQUEST.fullmatch(task):
+        answer = (match[2].lower() == "return"
+                  and bool(re.fullmatch(r"(?:only|just) [\w ,'-]+[.?]?", match[3], re.I)))
+    elif ((match := QUESTION.fullmatch(task)) and not re.search(
+            r"\b(?:never|don't|without|local|offline|private|confidential|do not)\b", task, re.I)):
+        answer = True
+    else:
         return None
     name = match[1].strip('"')
     if name.startswith(".") or os.path.splitext(name)[1].lower() not in {
@@ -35,7 +46,7 @@ def initial_read(task: str, ctx: Context) -> Action | None:
             return None
     except OSError:
         return None
-    return Action("read", [name], shlex.quote(name), raw=shlex.join(["read", name]))
+    return Action("read", [name], shlex.quote(name), raw=shlex.join(["read", name])), answer
 
 
 def _read(a: Action, ctx: Context) -> Result:
