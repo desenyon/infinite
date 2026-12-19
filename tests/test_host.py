@@ -317,3 +317,30 @@ def test_stop_while_parked_cannot_run_waiting_action(tmp_path):
     out.wait("finish", status="interrupted")
     out.wait("idle")
     assert not (tmp_path / "side_effect").exists()
+
+
+def test_chrome_approval_bound_to_active_desktop(tmp_path, monkeypatch):
+    from infinite.tools import chrome, script
+
+    monkeypatch.setattr(script, "_check", lambda: None)
+    monkeypatch.setattr(script, "app_path", lambda _: "/mock/Chrome.app")
+    opens = []
+    monkeypatch.setattr(chrome, "_navigate", lambda _: opens.append(1) or "https://www.linkedin.com/in/test/")
+    for revoke in (True, False):
+        h, out = host(tmp_path, [])
+        h.handle({"type": "desktop", "available": False})
+        start(h, tmp_path, task="Open Chrome and find my LinkedIn.", mode="confirm",
+              allow_code=False, allow_pointer=False)
+        out.wait("start", provider="native")
+        out.wait("desktop_wait", operation="chrome open")
+        assert "approval" not in out.types() and not opens
+        h.handle({"type": "desktop", "available": True})
+        req = out.wait("approval", reason="foreground", command=chrome.COMMAND)
+        assert not opens
+        if revoke:
+            h.handle({"type": "desktop", "available": False})
+        h.handle({"type": "approve", "id": req["id"], "allow": True})
+        out.wait("finish", status="denied" if revoke else "done", steps=0)
+        out.wait("idle")
+        assert len(opens) == int(not revoke) and "step" not in out.types()
+        h.end_session()

@@ -296,7 +296,7 @@ class Agent:
         # A typed plan is cheaper and safer than replaying a past model's text.
         if direct:
             self.emit("action", {"index": 1, "command": direct.raw})
-            result = self.registry.execute(direct)
+            result = self.registry.execute(direct, with_docs=False)
             status = "done" if result.verified else "error"
             if result.denied:
                 status = "denied"

@@ -200,7 +200,7 @@ class Registry:
                 out.append(f"[{name}] already loaded")
         return Result("\n".join(out), observe=True, replay="")
 
-    def execute(self, action: Action) -> Result:
+    def execute(self, action: Action, *, with_docs: bool = True) -> Result:
         # One command can consume the previous observation. Even an invalid
         # intervening command burns both kinds of evidence.
         miss = self.ctx.state.pop("ax_miss", None)
@@ -225,12 +225,17 @@ class Registry:
                 r"|System Events.*?\b(click|keystroke|key\s*code)\b", action.raw, re.I | re.S):
             return Result("desktop input must go through reviewed native tools", ok=False, denied=True, replay="")
         interactive = (ts.name in {"ax", "screen", "term", "shell"}
-                       or tool.name in {"osa", "jxa", "shortcuts run", "clip", "clip set"}
+                       or tool.name in {"osa", "jxa", "shortcuts run", "clip", "clip set", "chrome open"}
                        or ts.name == "web" and (os.getenv("INFINITE_CDP") or os.getenv("INFINITE_HEADLESS") == "0"))
         if interactive and ctx.wait_for_desktop and not ctx.wait_for_desktop(tool.name):
             return Result("desktop unavailable or stopped", ok=False, denied=True, replay="")
         prefix = ""
-        if ts.name not in self.loaded:
+        if ts.name not in self.loaded and not with_docs:
+            # Native receipts go directly to the user. Keep model docs lazy
+            # for any later turn that actually needs the toolset.
+            if why := ts.check():
+                return Result(f"{ts.name} unavailable: {why}", ok=False)
+        elif ts.name not in self.loaded:
             loaded = self.load([ts.name])
             if not loaded.ok:
                 return loaded
@@ -240,7 +245,7 @@ class Registry:
             if tool.name in {"write", "edit", "copy", "object"}:
                 if verdict and verdict[0] == "confirm":
                     ctx = replace(ctx, confirm=True, policy_review=True)
-            elif tool.name not in {"screen click", "ax key", "ax type"}:
+            elif tool.name not in {"screen click", "ax key", "ax type", "chrome open"}:
                 if focused:
                     ctx.require_review(action.raw, "foreground")
                 elif verdict and verdict[0] == "confirm" and ts.name not in {"shell", "term"}:
@@ -249,7 +254,7 @@ class Registry:
                     ctx.require_review(action.raw, "confirm")
             if ctx.cancelled():
                 return Result("cancelled", ok=False)
-            if tool.name not in {"object", "lines", "copy"}:  # resolved objects emit their own route
+            if tool.name not in {"object", "lines", "copy", "chrome open"}:  # resolved targets emit their own route
                 ctx.signal("route", route=ts.name, operation=tool.name, foreground=focused or tool.name == "screen click")
             if tool.name == "screen fallback" and miss:
                 ctx.state["ax_miss"] = miss

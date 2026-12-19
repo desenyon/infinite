@@ -413,13 +413,17 @@ def _file_command(a, ctx):
 
 
 def resolve_request(task: str) -> Action | None:
-    """Only complete, unambiguous requests with explicit paths qualify."""
+    """Only complete, unambiguous requests with a fixed target qualify."""
     path = r'(?:"[^"\n]+"|[\w./~@+-]+)'
     if "\n" in task:
         return None
     # Spoken requests often include sentence case and terminal punctuation.
     # Limit normalization to the no-argument read, preserving all path bytes.
     spoken = task.strip().casefold()
+    if "chrome" in spoken:
+        from .chrome import profile_request
+        if profile := profile_request(spoken):
+            return profile
     if re.fullmatch(r"(?:list|show)(?: me)?(?: the)? files(?: in (?:this|the current) folder)?[.?]?", spoken):
         return Action("objects", ["files"], "files", raw="objects files")
     match = re.fullmatch(r'(?:find|list|show) files (?:matching|with) ("[^"/\n]+"|[\w.+-]*[\w+-])(?: in the name)?[.?]?',
