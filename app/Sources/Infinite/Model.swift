@@ -1,0 +1,419 @@
+import AppKit
+import Observation
+
+// MARK: - Wire helpers
+
+typealias JSON = [String: Any]
+
+extension Dictionary where Key == String, Value == Any {
+    func int(_ k: String) -> Int { (self[k] as? NSNumber)?.intValue ?? 0 }
+    func dbl(_ k: String) -> Double? { (self[k] as? NSNumber)?.doubleValue }
+    func str(_ k: String) -> String { self[k] as? String ?? "" }
+    func bool(_ k: String) -> Bool { (self[k] as? NSNumber)?.boolValue ?? false }
+    func obj(_ k: String) -> JSON { self[k] as? JSON ?? [:] }
+}
+
+struct Usage: Equatable {
+    var input = 0, output = 0, cacheRead = 0, cacheWrite = 0
+
+    init() {}
+    init(_ d: JSON) {
+        input = d.int("input"); output = d.int("output")
+        cacheRead = d.int("cache_read"); cacheWrite = d.int("cache_write")
+    }
+    var prompt: Int { input + cacheRead + cacheWrite }
+    var cachedShare: Double { prompt > 0 ? Double(cacheRead) / Double(prompt) : 0 }
+}
+
+// MARK: - Run timeline
+
+struct ActionRow: Identifiable, Equatable {
+    enum State { case running, ok, failed }
+    let id: String
+    let index: Int
+    let command: String
+    var state: State = .running
+    var text = ""
+    var tokens = 0
+    var raw = 0
+
+    var title: String { command.split(separator: "\n", omittingEmptySubsequences: false).first.map(String.init) ?? command }
+    var saved: Double { raw > tokens && raw > 0 ? 1 - Double(tokens) / Double(raw) : 0 }
+}
+
+struct StepRow: Identifiable, Equatable {
+    let id: Int
+    var replay = false
+    var replayName = ""
+    var actions: [ActionRow] = []
+    var usage: Usage?
+    var latency = 0.0
+    var firstToken = 0.0
+    var stop = ""
+    var tail = ""
+    var notes: [String] = []
+    var context = 0
+    var finished = false
+    var cutEarly: Bool { stop == "aborted" }
+}
+
+struct Approval: Identifiable, Equatable {
+    let id: Int
+    let command: String
+    let reason: String
+}
+
+struct ProviderInfo: Identifiable, Equatable {
+    let id: String
+    let label: String
+    let model: String
+    var ready: Bool
+    let local: Bool
+    let keyEnv: String?
+    var note: String
+}
+
+struct RunSummary: Identifiable, Equatable {
+    let id: String
+    let task: String
+    let status: String
+    let steps: Int
+    let prompt: Int
+    let cached: Int
+    let output: Int
+    let rawObs: Int
+    let sentObs: Int
+    let cost: Double?
+    let date: Date?
+    let provider: String
+}
+
+struct Target: Equatable {
+    let id: Int
+    let kind: String   // ax | point
+    let verb: String
+    let rect: CGRect   // global, top-left origin, points
+    let label: String
+}
+
+// MARK: - App model
+
+@MainActor
+@Observable
+final class AppModel {
+    enum Phase: Equatable { case idle, running, finished }
+    enum HostState: Equatable { case starting, ready, failed(String) }
+
+    // host
+    var hostState: HostState = .starting
+    var version = ""
+    var providers: [ProviderInfo] = []
+    var axTrusted = AXIsProcessTrusted()
+    var screenTrusted = CGPreflightScreenCaptureAccess()
+
+    // composer
+    var draft = ""
+    var listening = false
+    var micLevel: Double = 0
+    var provider: String = UserDefaults.standard.string(forKey: "provider") ?? "" {
+        didSet { UserDefaults.standard.set(provider, forKey: "provider") }
+    }
+    var mode: String = UserDefaults.standard.string(forKey: "mode") ?? "auto" {
+        didSet { UserDefaults.standard.set(mode, forKey: "mode") }
+    }
+    var workdir: String = UserDefaults.standard.string(forKey: "workdir") ?? NSHomeDirectory() {
+        didSet { UserDefaults.standard.set(workdir, forKey: "workdir") }
+    }
+    var keyed: Set<String> = Keychain.providersWithKeys()
+
+    // run
+    var phase: Phase = .idle
+    var runTask = ""
+    var runID = ""
+    var runModel = ""
+    var steps: [StepRow] = []
+    var streaming = ""
+    var approvals: [Approval] = []
+    var question: String?
+    var reply = ""
+    var status = ""
+    var answer = ""
+    var totals = Usage()
+    var cost: Double?
+    var keptRaw = 0
+    var keptSent = 0
+    var savedMacro = ""
+    var replayed = false
+    var startedAt: Date?
+    var finishedAt: Date?
+    var currentAction = ""
+    var target: Target?
+    var error: String?
+    var recent: [RunSummary] = []
+    var expanded: Set<String> = []
+
+    // view signals
+    var scrollTick = 0
+    var focusTick = 0
+    var replyFocusTick = 0
+
+    // wiring (set by AppDelegate)
+    @ObservationIgnored var send: (JSON) -> Void = { _ in }
+    @ObservationIgnored var onRunStart: () -> Void = {}
+    @ObservationIgnored var onAttention: () -> Void = {}
+    @ObservationIgnored var onFinish: () -> Void = {}
+    @ObservationIgnored var onOpenSettings: () -> Void = {}
+    @ObservationIgnored private var targetSeq = 0
+    @ObservationIgnored var demoPace: Double?
+
+    // MARK: derived
+
+    var isRunning: Bool { phase == .running }
+    var hasRun: Bool { !runTask.isEmpty || !steps.isEmpty }
+    var needsUser: Bool { question != nil || !approvals.isEmpty }
+    var permissionsOK: Bool { axTrusted }
+    var currentStep: Int { steps.last(where: { !$0.replay })?.id ?? 0 }
+    var kept: Int { max(0, keptRaw - keptSent) }
+    var keptShare: Double { keptRaw > 0 ? Double(kept) / Double(keptRaw) : 0 }
+
+    var selectedProvider: ProviderInfo? {
+        providers.first { $0.id == provider } ?? providers.first { $0.id == defaultProvider }
+    }
+
+    var defaultProvider: String {
+        for id in ["anthropic", "openai", "openrouter", "ollama", "lmstudio", "vllm"] {
+            if providers.first(where: { $0.id == id })?.ready == true { return id }
+        }
+        return "demo"
+    }
+
+    /// The live "typing" line: the command the model is writing right now, before it runs.
+    var typing: String {
+        guard isRunning, let nl = streaming.lastIndex(of: "\n").map({ streaming.index(after: $0) }) ?? streaming.indices.first
+        else { return "" }
+        let line = streaming[nl...].trimmingCharacters(in: .whitespaces)
+        if line.hasPrefix("#") || needsUser { return "" }
+        if let last = steps.last?.actions.last, last.title == line { return "" }  // already running
+        return line
+    }
+
+    var elapsed: TimeInterval {
+        guard let s = startedAt else { return 0 }
+        return (finishedAt ?? Date()).timeIntervalSince(s)
+    }
+
+    // MARK: actions
+
+    func refreshPermissions() {
+        axTrusted = AXIsProcessTrusted()
+        screenTrusted = CGPreflightScreenCaptureAccess()
+    }
+
+    func submit() {
+        let task = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isRunning, hostState == .ready else { return }
+        let pid = selectedProvider?.id ?? "demo"
+        guard !task.isEmpty || pid == "demo" else { return }
+        if let p = selectedProvider, !p.ready, pid != "demo" {
+            error = p.keyEnv.map { "\(p.label) needs an API key — add it in Settings (or export \($0))." }
+                ?? "\(p.label) isn't running on this Mac."
+            return
+        }
+        reset()
+        runTask = task.isEmpty ? "Demo: investigate last night's incident logs" : task
+        phase = .running
+        startedAt = Date()
+        draft = ""
+        var msg: JSON = ["type": "start", "task": task, "provider": pid, "mode": mode,
+                         "cwd": workdir, "cache_ttl": "5m"]
+        if pid == "demo", let pace = demoPace { msg["pace"] = pace }
+        if pid != "demo", let key = Keychain.get(pid) { msg["api_key"] = key }
+        if let m = UserDefaults.standard.string(forKey: "model.\(pid)"), !m.isEmpty { msg["model"] = m }
+        send(msg)
+        onRunStart()
+    }
+
+    func stop() { if isRunning { send(["type": "stop"]) } }
+
+    func approve(_ a: Approval, _ allow: Bool) {
+        send(["type": "approve", "id": a.id, "allow": allow])
+        approvals.removeAll { $0.id == a.id }
+    }
+
+    func sendReply() {
+        let text = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard question != nil, !text.isEmpty else { return }
+        send(["type": "answer", "text": text])
+        question = nil
+        reply = ""
+        bump()
+    }
+
+    func clearRun() {
+        guard !isRunning else { return }
+        reset()
+        phase = .idle
+        focusTick += 1
+    }
+
+    func reuse(_ r: RunSummary) {
+        draft = r.task
+        focusTick += 1
+    }
+
+    func toggle(_ a: ActionRow) {
+        if expanded.contains(a.id) { expanded.remove(a.id) } else { expanded.insert(a.id) }
+    }
+
+    private func reset() {
+        runTask = ""; runID = ""; runModel = ""; steps = []; streaming = ""; approvals = []; question = nil
+        reply = ""; status = ""; answer = ""; totals = Usage(); cost = nil; keptRaw = 0; keptSent = 0
+        savedMacro = ""; replayed = false; startedAt = nil; finishedAt = nil; currentAction = ""
+        target = nil; error = nil; expanded = []
+    }
+
+    private func bump() { scrollTick &+= 1 }
+
+    // MARK: protocol
+
+    func apply(_ m: JSON) {
+        switch m.str("type") {
+        case "ready":
+            hostState = .ready
+            version = m.str("version")
+            setProviders(m["providers"])
+            send(["type": "runs", "n": 8])
+        case "providers":
+            setProviders(m["providers"])
+        case "start":
+            runID = m.str("run"); runModel = m.str("model")
+            phase = .running
+        case "macro":
+            replayed = true
+            steps.append(StepRow(id: 0, replay: true, replayName: m.str("name")))
+            bump()
+        case "step":
+            steps.append(StepRow(id: m.int("n"), context: m.int("context")))
+            streaming = ""
+            bump()
+        case "delta":
+            streaming += m.str("text")
+            if streaming.count > 600 { streaming = String(streaming.suffix(400)) }
+        case "action":
+            if steps.isEmpty { steps.append(StepRow(id: 1)) }
+            let i = steps.count - 1
+            let idx = m.int("index")
+            steps[i].actions.append(ActionRow(id: "\(steps[i].id)-\(idx)", index: idx, command: m.str("command")))
+            currentAction = steps[i].actions.last?.title ?? ""
+            bump()
+        case "result", "replay":
+            guard let i = steps.indices.last,
+                  let j = steps[i].actions.lastIndex(where: { $0.index == m.int("index") }) else { return }
+            let ok = m.bool("ok")
+            let tok = m["tokens"] == nil ? Tokens.estimate(m.str("text")) : m.int("tokens")
+            let raw = max(m.int("raw_tokens"), tok)
+            steps[i].actions[j].state = ok ? .ok : .failed
+            steps[i].actions[j].text = m.str("text")
+            steps[i].actions[j].tokens = tok
+            steps[i].actions[j].raw = raw
+            keptRaw += raw; keptSent += tok
+            bump()
+        case "step_end":
+            guard let i = steps.indices.last else { return }
+            steps[i].usage = Usage(m.obj("usage"))
+            steps[i].latency = m.dbl("latency") ?? 0
+            steps[i].firstToken = m.dbl("first_token") ?? 0
+            steps[i].stop = m.str("stop")
+            steps[i].tail = m.str("tail")
+            steps[i].notes = (m["notes"] as? [String]) ?? []
+            steps[i].finished = true
+            totals = Usage(m.obj("totals"))
+            cost = m.dbl("cost")
+            streaming = ""
+            bump()
+        case "compact":
+            if let i = steps.indices.last {
+                steps[i].notes.append("context compacted \(Fmt.tok(m.int("before"))) → \(Fmt.tok(m.int("after"))) tokens")
+            }
+        case "ask":
+            question = m.str("question")
+            replyFocusTick += 1
+            bump()
+            onAttention()
+        case "approval":
+            approvals.append(Approval(id: m.int("id"), command: m.str("command"), reason: m.str("reason")))
+            bump()
+            onAttention()
+        case "approval_done":
+            approvals.removeAll { $0.id == m.int("id") }
+        case "target":
+            targetSeq += 1
+            let t = Target(id: targetSeq, kind: m.str("kind"), verb: m.str("verb"),
+                           rect: CGRect(x: m.dbl("x") ?? 0, y: m.dbl("y") ?? 0, width: m.dbl("w") ?? 0, height: m.dbl("h") ?? 0),
+                           label: m.str("label"))
+            target = t
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) { [weak self] in
+                if self?.target?.id == t.id { self?.target = nil }
+            }
+        case "macro_saved":
+            savedMacro = m.str("name")
+        case "finish":
+            status = m.str("status")
+            answer = m.str("answer")
+            if m["usage"] != nil { totals = Usage(m.obj("usage")) }
+            if m["cost"] != nil { cost = m.dbl("cost") }
+            finish()
+        case "idle":
+            if phase == .running { finish() }
+            send(["type": "runs", "n": 8])
+        case "runs":
+            recent = ((m["runs"] as? [JSON]) ?? []).map {
+                RunSummary(id: $0.str("id"), task: $0.str("task"), status: $0.str("status"), steps: $0.int("steps"),
+                           prompt: $0.int("prompt"), cached: $0.int("cached"), output: $0.int("output"),
+                           rawObs: $0.int("raw_obs"), sentObs: $0.int("sent_obs"), cost: $0.dbl("cost"),
+                           date: $0.dbl("t").map { Date(timeIntervalSince1970: $0) }, provider: $0.str("provider"))
+            }
+        case "error":
+            error = m.str("message")
+            if phase == .running && steps.isEmpty { phase = .idle; runTask = ""; startedAt = nil }
+            bump()
+        default:
+            break
+        }
+    }
+
+    private func finish() {
+        guard phase == .running else { return }
+        phase = .finished
+        finishedAt = Date()
+        currentAction = ""
+        approvals = []
+        question = nil
+        streaming = ""
+        if status.isEmpty { status = "error" }
+        bump()
+        onFinish()
+    }
+
+    private func setProviders(_ raw: Any?) {
+        guard let list = raw as? [JSON] else { return }
+        keyed = Keychain.providersWithKeys()
+        providers = list.map {
+            let id = $0.str("id")
+            let hasKey = keyed.contains(id)
+            return ProviderInfo(id: id, label: $0.str("label"), model: UserDefaults.standard.string(forKey: "model.\(id)").flatMap { $0.isEmpty ? nil : $0 } ?? $0.str("model"),
+                                ready: $0.bool("ready") || hasKey, local: $0.bool("local"),
+                                keyEnv: $0["key_env"] as? String, note: hasKey ? "" : $0.str("note"))
+        }
+        if provider.isEmpty || !providers.contains(where: { $0.id == provider }) { provider = defaultProvider }
+    }
+
+    func keysChanged() {
+        keyed = Keychain.providersWithKeys()
+        send(["type": "providers"])  // host re-probes; setProviders merges the keychain state
+    }
+}
+
+enum Tokens {
+    static func estimate(_ s: String) -> Int { max(1, Int(Double(s.utf8.count) / 3.6)) }
+}
