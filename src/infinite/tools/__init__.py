@@ -1,0 +1,197 @@
+"""Tool registry with lazily-loaded toolsets.
+
+The prompt carries full docs only for core toolsets plus a one-line index of the rest. A model
+loads a toolset with `use NAME` (or implicitly by calling one of its commands), paying for its docs
+once, appended to history so the cached prefix is never invalidated.
+"""
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass, field, replace
+from typing import Callable
+
+from .. import compress, tokens
+from ..dsl import Action
+
+
+@dataclass
+class Image:
+    data_b64: str
+    media_type: str
+    width: int
+    height: int
+
+
+@dataclass
+class Result:
+    text: str
+    ok: bool = True
+    images: list[Image] = field(default_factory=list)
+    stale_key: str | None = None  # a later result with the same key supersedes this one
+    raw_tokens: int = 0  # size before compression/diffing (for savings accounting)
+    replay: str | None = None  # stable re-executable form for macros ("" = skip on replay)
+    observe: bool = False  # pure observation; skipped when replaying a macro
+
+
+@dataclass
+class Tool:
+    name: str  # "read" or "ax press"
+    usage: str
+    help: str
+    fn: Callable[[Action, "Context"], Result]
+    observe: bool = False
+
+
+@dataclass
+class Toolset:
+    name: str
+    summary: str
+    tools: list[Tool]
+    doc: str = ""
+    core: bool = False
+    check: Callable[[], str | None] = lambda: None  # None = available, else reason
+    close: Callable[["Context"], None] | None = None
+
+    def render(self) -> str:
+        width = max(len(t.usage) for t in self.tools)
+        lines = [f"{t.usage.ljust(width)}  {t.help}" for t in self.tools]
+        if self.doc:
+            lines.append(self.doc.strip())
+        return "\n".join(lines)
+
+
+DANGEROUS = re.compile(
+    r"(^|[;&|]\s*)(sudo|su)\s|rm\s+-[a-zA-Z]*[rf][a-zA-Z]*\s+(/|~|\$HOME|\*)(\s|$)|"
+    r"\bmkfs\b|\bdd\s+if=|>\s*/dev/(sd|disk)|\bshutdown\b|\breboot\b|"
+    r"git\s+push\s+.*(--force|-f)\b|curl[^|]*\|\s*(ba|z)?sh|wget[^|]*\|\s*(ba|z)?sh|"
+    r"\bchmod\s+-R\s+777\s+/|:\(\)\s*\{\s*:\|:&\s*\};:"
+)
+
+
+@dataclass
+class Context:
+    cwd: str = field(default_factory=os.getcwd)
+    result_budget: int = 1200  # max tokens per command result
+    state: dict = field(default_factory=dict)  # per-toolset scratch (shell, ax ids, browser...)
+    approve: Callable[[str], bool] | None = None  # asked for risky commands; None = deny
+    on_event: Callable[[str, dict], None] | None = None  # UI side-channel (e.g. on-screen targets)
+
+    def signal(self, event: str, **data) -> None:
+        """Tell a UI what a tool is touching. Never affects the result the model sees."""
+        if self.on_event:
+            try:
+                self.on_event(event, data)
+            except Exception:
+                pass
+
+    def guard(self, what: str) -> str | None:
+        """Return a denial message for risky commands unless approved."""
+        if not DANGEROUS.search(what):
+            return None
+        if self.approve and self.approve(what):
+            return None
+        return "denied: command matches the risky-command policy; choose a safer approach"
+
+    def fit(self, text: str, budget: int | None = None) -> tuple[str, int]:
+        raw = tokens.count(text)
+        return compress.compress(text, budget or self.result_budget), raw
+
+
+class Registry:
+    def __init__(self, toolsets: list[Toolset], ctx: Context | None = None):
+        self.ctx = ctx or Context()
+        self.toolsets = {t.name: t for t in toolsets}
+        self.loaded = {t.name for t in toolsets if t.core}
+        self.by_name: dict[str, tuple[Toolset, Tool]] = {}
+        for ts in toolsets:
+            for tool in ts.tools:
+                self.by_name[tool.name] = (ts, tool)
+
+    def commands(self) -> set[str]:
+        return {n.split(" ", 1)[0] for n in self.by_name} | {"use"}
+
+    def prompt_docs(self) -> str:
+        parts = []
+        for ts in self.toolsets.values():
+            if ts.name in self.loaded:
+                parts.append(ts.render())
+        lazy = [ts for ts in self.toolsets.values() if ts.name not in self.loaded]
+        if lazy:
+            parts.append("Load more with `use NAME` (docs appear once):")
+            for ts in lazy:
+                why = ts.check()
+                parts.append(f"  {ts.name:7} {ts.summary}" + (f"  [unavailable: {why}]" if why else ""))
+        return "\n".join(parts)
+
+    def resolve(self, action: Action) -> tuple[Toolset, Tool, Action] | None:
+        if action.args:
+            key = f"{action.name} {action.args[0]}"
+            if key in self.by_name:
+                ts, tool = self.by_name[key]
+                rest = action.argstr.split(None, 1)[1] if " " in action.argstr.strip() else ""
+                return ts, tool, replace(action, args=action.args[1:], argstr=rest)
+        if action.name in self.by_name:
+            ts, tool = self.by_name[action.name]
+            return ts, tool, action
+        return None
+
+    def load(self, names: list[str]) -> Result:
+        out = []
+        for name in names:
+            ts = self.toolsets.get(name)
+            if not ts:
+                return Result(f"unknown toolset {name!r}; have: {', '.join(self.toolsets)}", ok=False)
+            why = ts.check()
+            if why:
+                return Result(f"{name} unavailable: {why}", ok=False)
+            if name not in self.loaded:
+                self.loaded.add(name)
+                out.append(f"[{name}]\n{ts.render()}")
+            else:
+                out.append(f"[{name}] already loaded")
+        return Result("\n".join(out), observe=True, replay="")
+
+    def execute(self, action: Action) -> Result:
+        if action.name == "use":
+            return self.load(action.args)
+        hit = self.resolve(action)
+        if not hit:
+            return Result(f"unknown command {action.name!r}", ok=False)
+        ts, tool, sub = hit
+        prefix = ""
+        if ts.name not in self.loaded:
+            loaded = self.load([ts.name])
+            if not loaded.ok:
+                return loaded
+            prefix = loaded.text + "\n---\n"
+        try:
+            res = tool.fn(sub, self.ctx)
+        except UsageError as e:
+            res = Result(f"usage: {tool.usage}" + (f" ({e})" if str(e) else ""), ok=False)
+        except Exception as e:  # tools must never crash the loop
+            res = Result(f"error: {type(e).__name__}: {e}", ok=False)
+        res.observe = res.observe or tool.observe
+        if prefix:
+            res.text = prefix + res.text
+        if res.replay is None:
+            res.replay = "" if res.observe else action.raw
+        return res
+
+    def close(self):
+        for ts in self.toolsets.values():
+            if ts.close:
+                try:
+                    ts.close(self.ctx)
+                except Exception:
+                    pass
+
+
+class UsageError(Exception):
+    pass
+
+
+def default_toolsets() -> list[Toolset]:
+    from . import fs, shell, ax_macos, web, screen
+
+    return [shell.toolset(), fs.toolset(), ax_macos.toolset(), web.toolset(), screen.toolset()]
