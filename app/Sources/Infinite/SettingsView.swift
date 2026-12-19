@@ -5,7 +5,7 @@ import SwiftUI
 @MainActor
 final class SettingsController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
-    static let defaultSize = CGSize(width: 800, height: 704)
+    static let defaultSize = CGSize(width: 870, height: 734)
     static let minimumSize = CGSize(width: 416, height: 420)
     private let model: AppModel
 
@@ -14,12 +14,18 @@ final class SettingsController: NSObject, NSWindowDelegate {
     init(model: AppModel) { self.model = model }
 
     func close() {
+        if Voice.shared.checkingMic { Voice.shared.cancel() }
         drafts.clearKeys()
         window?.orderOut(nil)
     }
 
     func windowWillClose(_ notification: Notification) {
+        if Voice.shared.checkingMic { Voice.shared.cancel() }
         drafts.clearKeys()
+    }
+
+    func windowWillMiniaturize(_ notification: Notification) {
+        if Voice.shared.checkingMic { Voice.shared.cancel() }
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
@@ -138,6 +144,7 @@ struct SettingsView: View {
     @AppStorage("shareWindow") private var shareWindow = false
     let model: AppModel
     let drafts: Drafts
+    var voice = Voice.shared
     var appURL = Bundle.main.bundleURL
     var hostURL = HostProcess.locate()
 
@@ -147,41 +154,55 @@ struct SettingsView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private let ice = Color(hex: 0xA9C7FF)
+    @AppStorage("hideSettingsSidebar") private var hideSidebar = false
 
     var body: some View {
         GeometryReader { bounds in
-            let sidebar = bounds.size.width >= 688
-            let panelWidth = bounds.size.width - (sidebar ? 184 : 0)
-            let compact = panelWidth < 500
+            let wide = bounds.size.width >= 748
+            let sidebar = wide && !hideSidebar
+            let compact = bounds.size.width - (sidebar ? 249 : 0) < 516
             HStack(spacing: 0) {
                 if sidebar {
-                    navigationRail
+                    SettingsRail(model: model, drafts: drafts, voice: voice, closeRail: { hideSidebar = true },
+                                 short: bounds.size.height < 625) { tabs(horizontal: false) }
                     Rectangle().fill(Theme.hair).frame(width: 1)
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     if !sidebar {
-                        HStack(spacing: 4) { tabs(horizontal: true) }
-                            .padding(.horizontal, 12).padding(.top, 36).padding(.bottom, 12)
-                            .background(Color(hex: 0x141518))
+                        HStack(spacing: 4) {
+                            if wide {
+                                Button { hideSidebar = false } label: {
+                                    Image(systemName: "sidebar.left").frame(width: 34, height: 34)
+                                }.buttonStyle(SettingsButtonStyle()).accessibilityLabel("Show sidebar")
+                            }
+                            tabs(horizontal: true)
+                            Button(action: model.onNewInfinite) {
+                                Image(systemName: "plus").frame(width: 32, height: 32)
+                            }
+                            .buttonStyle(SettingsButtonStyle(primary: true))
+                            .disabled(voice.active || voice.checkingMic)
+                            .keyboardShortcut("n", modifiers: .command).accessibilityLabel("New Infinite")
+                        }
+                        .padding(.horizontal, 14).padding(.top, 36).padding(.bottom, 12)
+                        .background(Color(hex: 0x1D1D1F))
                         Hairline()
                     }
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 20) {
-                            Text(drafts.page.rawValue)
-                                .font(.system(size: 22, weight: .semibold))
-                                .accessibilityAddTraits(.isHeader)
+                        VStack(alignment: .leading, spacing: 24) {
+                            heading
                             switch drafts.page {
-                            case .voice: voiceOptions
+                            case .voice:
+                                if !sidebar { MicCheckView(compact: false, voice: voice) }
+                                voiceOptions
                             case .accounts: accounts
                             case .models: models
                             case .agent: agentOptions
                             }
                         }
-                        .frame(maxWidth: 672, alignment: .leading)
-                        .padding(.horizontal, compact ? 16 : 28)
-                        .padding(.top, sidebar ? 40 : 20)
-                        .padding(.bottom, 24)
+                        .frame(maxWidth: 680, alignment: .leading)
+                        .padding(.horizontal, compact ? 18 : 34)
+                        .padding(.top, sidebar ? 38 : 20)
+                        .padding(.bottom, 28)
                         .frame(maxWidth: .infinity)
                     }
                     .id(drafts.page)
@@ -192,39 +213,33 @@ struct SettingsView: View {
         }
         .ignoresSafeArea()
         .foregroundStyle(Theme.text)
-        .background(Color(hex: 0x101114))
+        .background(Color(hex: 0x161618))
         .environment(\.colorScheme, .dark)
-        .toggleStyle(SwitchToggleStyle(tint: ice))
-        .tint(ice)
-        .onChange(of: Voice.shared.armed) { drafts.checkPermissions(model) }
+        .toggleStyle(PreferenceSwitch())
+        .tint(Color(hex: 0xD3D2D7))
+        .onChange(of: voice.armed) { drafts.checkPermissions(model) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             drafts.checkPermissions(model)
         }
     }
 
-    private var navigationRail: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Astra().frame(width: 40, height: 24)
-                Text("Infinite").font(.system(size: 17, weight: .semibold))
+    private var heading: some View {
+        HStack(alignment: .center) {
+            Text(drafts.page.rawValue).font(.system(size: 25, weight: .semibold))
+                .tracking(-0.6).accessibilityAddTraits(.isHeader)
+            Spacer()
+            if drafts.page == .voice {
+                let status = voice.preparing ? "Starting…" : voice.checkingMic ? "Checking mic"
+                    : voice.active ? "Listening" : voice.armed ? "Listening locally" : "Wake phrase off"
+                HStack(spacing: 7) {
+                    Circle().fill(voice.armed || voice.active ? Color(hex: 0xA0CAAC) : Theme.faint)
+                        .frame(width: 6, height: 6)
+                    Text(status).font(.system(size: 12)).foregroundStyle(Theme.dim)
+                }
+            } else if drafts.page == .agent && !model.version.isEmpty {
+                Text("Infinite \(model.version)").font(Theme.mono(11)).foregroundStyle(Theme.faint)
             }
-            .padding(.top, 40).padding(.horizontal, 8).padding(.bottom, 24)
-            VStack(spacing: 4) { tabs(horizontal: false) }
-            Spacer(minLength: 20)
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Hold to speak").font(.system(size: 12)).foregroundStyle(Theme.dim)
-                HStack(spacing: 4) {
-                    Keycap(text: "⌥")
-                    Keycap(text: "Space")
-                }
-                if !model.version.isEmpty {
-                    Text("Infinite \(model.version)").font(.system(size: 11))
-                        .foregroundStyle(Theme.faint).padding(.top, 12)
-                }
-            }.padding(.horizontal, 12).padding(.bottom, 20)
         }
-        .padding(.horizontal, 12).frame(width: 184)
-        .background(Color(hex: 0x17181B))
     }
 
     private func tabs(horizontal: Bool) -> some View {
@@ -233,25 +248,25 @@ struct SettingsView: View {
             Button {
                 withAnimation(reduceMotion ? nil : Theme.quick) { drafts.page = page }
             } label: {
-                HStack(spacing: 8) {
+                HStack(spacing: 10) {
                     if !horizontal {
-                        Image(systemName: page.symbol).font(.system(size: 14))
-                            .frame(width: 20).accessibilityHidden(true)
-                    }
-                    Text(page.rawValue).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                    if !horizontal {
-                        Spacer(minLength: 4)
-                        Text("⌘\(index + 1)").font(.system(size: 11)).monospacedDigit()
-                            .foregroundStyle(selected ? ice.opacity(0.8) : Theme.faint)
+                        Image(systemName: page.symbol).font(.system(size: 15))
+                            .frame(width: 18).foregroundStyle(selected ? Theme.text : Theme.dim)
                             .accessibilityHidden(true)
                     }
+                    Text(page.rawValue).font(.system(size: horizontal ? 13 : 14, weight: .regular))
+                        .lineLimit(1)
+                    if !horizontal {
+                        Spacer(minLength: 4)
+                        Text("⌘ \(index + 1)").font(Theme.mono(11.5))
+                            .foregroundStyle(selected ? Theme.dim : Theme.faint).accessibilityHidden(true)
+                    }
                 }
-                .foregroundStyle(selected ? ice : Theme.dim)
-                .padding(.horizontal, horizontal ? 4 : 10)
-                .frame(maxWidth: .infinity, minHeight: 36)
+                .padding(.horizontal, horizontal ? 2 : 11)
+                .frame(maxWidth: .infinity, minHeight: horizontal ? 34 : 37)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(SettingsTabStyle(selected: selected))
+            .buttonStyle(SettingsButtonStyle(selected: selected))
             .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
             .accessibilityAddTraits(selected ? .isSelected : [])
             .help("\(page.rawValue)  ⌘\(index + 1)")
@@ -260,60 +275,62 @@ struct SettingsView: View {
 
     private func endpointHelp(_ endpoint: Voice.Endpoint) -> String {
         switch endpoint {
-        case .automatic: return "Pause to send or click the pencil to edit"
+        case .automatic: return "Send when you pause"
         case .pause: return "Send after four seconds of quiet"
         case .explicit: return "Click ↑ or say “send it” separately"
         }
     }
 
     @ViewBuilder private var voiceOptions: some View {
-        SettingsGroup(footer: "Wake detection runs locally and uses no tokens. Anyone nearby can start a request. Web and news searches open in your default browser and send the search terms to Google.") {
-            let voice = Voice.shared
-            Row(title: "Hey Infinite", detail: voice.active ? "Taking a command" : voice.armed ? "Listening on this Mac" : voice.preparing ? "Starting…" : "Listen for the wake phrase on this Mac") {
+        SettingsGroup(title: "Voice control", footer: "Anyone nearby can wake Infinite. Changes still need review. Web and news searches send your terms to Google.") {
+            Row(title: "Hey Infinite", detail: "Start a request with your voice") {
                 Toggle("Hey Infinite", isOn: Binding(get: { voice.enabled }, set: voice.setEnabled))
-                    .labelsHidden().help("Say “Hey Infinite, stop listening” to mute")
+                    .labelsHidden().disabled(voice.checkingMic).help("Say “Hey Infinite, stop listening” to mute")
             }
             RowDivider()
-            Row(title: "Hands-off navigation", detail: "Open supported apps, searches and news without asking. Voice requests still need approval for changes.") {
+            Row(title: "Hands-off navigation", detail: "Open supported apps and searches without asking") {
                 Toggle("Hands-off navigation", isOn: $handsOffNavigation)
                     .labelsHidden().disabled(model.isRunning)
                     .help("Turn off to review navigation. Supported background reading can open an HTTPS link you specify.")
-                    .onChange(of: handsOffNavigation) { model.sessionActive = false }
             }
             RowDivider()
             Row(title: "Send requests", detail: endpointHelp(voice.endpoint)) {
-                Picker("Send requests", selection: Binding(get: { voice.endpoint }, set: { voice.endpoint = $0 })) {
-                    ForEach(Voice.Endpoint.allCases, id: \.self) { option in Text(option.rawValue).tag(option) }
-                }.labelsHidden().fixedSize().disabled(voice.active)
+                SettingsMenu(title: "Send requests", value: voice.endpoint.rawValue) {
+                    Picker("Send requests", selection: Binding(get: { voice.endpoint }, set: { voice.endpoint = $0 })) {
+                        ForEach(Voice.Endpoint.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.labelsHidden()
+                }.disabled(voice.active)
             }
             RowDivider()
-            Row(title: "Recognition", detail: voice.recognition == .dictation ? "Fast on-device English dictation" : "On-device English for longer turns") {
-                Picker("Recognition", selection: Binding(get: { voice.recognition }, set: { voice.recognition = $0 })) {
-                    ForEach(Voice.Recognition.allCases, id: \.self) { option in Text(option.rawValue).tag(option) }
-                }.labelsHidden().fixedSize().disabled(voice.active || voice.preparing)
+            Row(title: "Recognition", detail: voice.recognition == .dictation ? "Short English requests" : "Longer English requests") {
+                SettingsMenu(title: "Recognition", value: voice.recognition.rawValue) {
+                    Picker("Recognition", selection: Binding(get: { voice.recognition }, set: { voice.recognition = $0 })) {
+                        ForEach(Voice.Recognition.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.labelsHidden()
+                }.disabled(voice.active || voice.preparing)
             }
             if let notice = voice.notice {
                 Text(notice).foregroundStyle(Theme.warn).padding(12)
             }
         }
         SettingsGroup(title: "Mac permissions") {
-            PermissionRow(icon: "mic", title: "Microphone", detail: "Voice commands and hands-free listening", granted: model.microphoneGranted) {
+            PermissionRow(icon: "mic", title: "Microphone", detail: "Hear requests and the wake phrase", granted: model.microphoneGranted) {
                 Task {
                     if !(await AVCaptureDevice.requestAccess(for: .audio)) { Permissions.open("Privacy_Microphone") }
                     drafts.checkPermissions(model)
                 }
             }
             RowDivider()
-            PermissionRow(icon: "accessibility", title: "Accessibility", detail: "Control apps and minimize individual windows", granted: model.axTrusted) {
+            PermissionRow(icon: "accessibility", title: "Accessibility", detail: "Control apps and tuck windows away", granted: model.axTrusted) {
                 model.axBannerDismissed = false
                 Permissions.requestAccessibility()
             }
             RowDivider()
-            PermissionRow(icon: "display", title: "Screen Recording", detail: "Optional for reading text from images", granted: model.screenTrusted) {
+            PermissionRow(icon: "display", title: "Screen Recording", detail: "Optional for reading images", granted: model.screenTrusted, optional: true) {
                 Permissions.requestScreen()
             }
             RowDivider()
-            Row(icon: "app", title: "Running copy", detail: (appURL.path as NSString).abbreviatingWithTildeInPath) {
+            Row(icon: "folder", title: "App location", detail: (appURL.path as NSString).abbreviatingWithTildeInPath) {
                 Button("Show in Finder") {
                     NSWorkspace.shared.activateFileViewerSelecting([appURL])
                 }.buttonStyle(GlassButtonStyle())
@@ -322,16 +339,16 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var accounts: some View {
-        SettingsGroup(footer: "ChatGPT uses your plan limits. OpenRouter spends credits. Connections stay on this Mac.") {
+        SettingsGroup(title: "Connections", footer: "ChatGPT uses your subscription. OpenRouter spends account credits.") {
             if let selected = model.selectedProvider {
-                Row(title: "Current provider", detail: selected.id == "demo" ? "Demo runs a scripted task" : "For requests that need a model") {
-                    Picker("Current provider", selection: Binding(get: { selected.id }, set: { model.provider = $0 })) {
-                        ForEach(model.providers.filter { $0.ready || $0.id == selected.id }) { provider in
-                            Text(provider.label).tag(provider.id).disabled(!provider.ready)
-                        }
-                    }
-                    .disabled(model.isRunning || model.loginPending != nil)
-                    .labelsHidden().frame(maxWidth: 180, alignment: .trailing)
+                Row(title: "Current provider", detail: selected.id == "demo" ? "Demo runs a scripted task" : "For tasks that need a model") {
+                    SettingsMenu(title: "Current provider", value: selected.label) {
+                        Picker("Current provider", selection: Binding(get: { selected.id }, set: { model.provider = $0 })) {
+                            ForEach(model.providers.filter { $0.ready || $0.id == selected.id }) { provider in
+                                Text(provider.label).tag(provider.id).disabled(!provider.ready)
+                            }
+                        }.labelsHidden()
+                    }.disabled(model.isRunning || model.loginPending != nil)
                 }
                 RowDivider()
             }
@@ -361,7 +378,7 @@ struct SettingsView: View {
 
     private var chatGPTModel: some View {
         Row(title: "ChatGPT model", detail: "Available on this account") {
-            Menu(drafts.model["chatgpt"].flatMap { model.modelChoices[$0] } ?? "Automatic") {
+            SettingsMenu(title: "ChatGPT model", value: drafts.model["chatgpt"].flatMap { model.modelChoices[$0] } ?? "Automatic") {
                 ForEach(["auto"] + model.modelChoices.keys.filter { $0 != "auto" }.sorted(), id: \.self) { id in
                     Button(model.modelChoices[id] ?? "Automatic") {
                         drafts.model["chatgpt"] = id
@@ -370,7 +387,7 @@ struct SettingsView: View {
                         model.send(["type": "providers"])
                     }
                 }
-            }.frame(maxWidth: 180, alignment: .trailing).disabled(model.isRunning)
+            }.disabled(model.isRunning)
         }
     }
 
@@ -378,7 +395,7 @@ struct SettingsView: View {
         if !model.modelChoices.isEmpty {
             SettingsGroup { chatGPTModel }
         }
-        SettingsGroup(title: "Provider defaults", footer: "Leave a field blank for the default. After two stalled steps, Infinite can switch to the fallback model and keep the conversation.") {
+        SettingsGroup(title: "Provider defaults", footer: "Leave a field blank to use the default. After two stalled steps, a fallback model can take over the same conversation.") {
             let providers = model.providers.filter { !["demo", "native", "chatgpt"].contains($0.id) }
             ModelHeadings()
             ForEach(Array(providers.enumerated()), id: \.element.id) { i, p in
@@ -390,7 +407,7 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var agentOptions: some View {
-        SettingsGroup {
+        SettingsGroup(title: "Behavior") {
             Row(title: "Keep panel open", detail: "Show the composer while working") {
                 Toggle("Keep panel open", isOn: $keepPanel).labelsHidden()
             }
@@ -399,17 +416,17 @@ struct SettingsView: View {
                 Toggle("Share active window", isOn: $shareWindow).labelsHidden()
             }
             RowDivider()
-            Row(title: "Reviewed pointer fallback", detail: "After a failed Accessibility search. Always asks before capture and click.") {
-                Toggle("Reviewed pointer fallback", isOn: $allowPointer).labelsHidden().disabled(model.isRunning)
+            Row(title: "Pointer as a last resort", detail: "Ask to use the pointer if Accessibility can’t find a target.") {
+                Toggle("Pointer as a last resort", isOn: $allowPointer).labelsHidden().disabled(model.isRunning)
                     .onChange(of: allowPointer) { model.sessionActive = false }
             }
             RowDivider()
-            Row(title: "Allow code execution", detail: "Shell and scripts can bypass desktop controls. Only for trusted tasks.") {
+            Row(title: "Allow code execution", detail: "Scripts can bypass desktop controls. Use for trusted tasks only.") {
                 Toggle("Allow code execution", isOn: $allowCode).labelsHidden().disabled(model.isRunning)
                     .onChange(of: allowCode) { model.sessionActive = false }
             }
             RowDivider()
-            Row(title: "Typed requests", detail: "Auto uses your hands-off setting. Confirm asks first.") {
+            Row(title: "Typed requests", detail: model.mode == "auto" ? "Use your hands-off navigation setting" : "Ask before navigating") {
                 Picker("Mode", selection: Binding(get: { model.mode }, set: { model.mode = $0 })) {
                     Text("Auto").tag("auto")
                     Text("Confirm").tag("confirm")
@@ -461,16 +478,20 @@ struct SettingsView: View {
 
 // MARK: - Building blocks
 
-private struct SettingsTabStyle: ButtonStyle {
-    let selected: Bool
-    private let hover = State(initialValue: false)
+private struct SettingsMenu<Content: View>: View {
+    let title: String
+    let value: String
+    @ViewBuilder var content: () -> Content
+    @Environment(\.compactSettings) private var compact
 
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(selected ? Color(hex: 0xA9C7FF, 0.14) : hover.wrappedValue ? Theme.cardHi : .clear))
-            .opacity(configuration.isPressed ? 0.75 : 1)
-            .onHover { hover.wrappedValue = $0 }
+    var body: some View {
+        Menu(content: content) { Text(value).lineLimit(1).truncationMode(.middle) }
+            .menuStyle(.borderlessButton)
+            .font(.system(size: 12.5))
+            .padding(.horizontal, 9).frame(width: compact ? 148 : 164, height: 29)
+            .background(Color(hex: 0x272729), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Theme.hair, lineWidth: 0.8))
+            .accessibilityLabel(title).accessibilityValue(value).help(value)
     }
 }
 
@@ -482,14 +503,12 @@ private struct SettingsGroup<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !title.isEmpty {
-                Text(title).font(.system(size: 14, weight: .medium)).accessibilityAddTraits(.isHeader)
+                SettingsSectionLabel(text: title)
             }
             VStack(alignment: .leading, spacing: 0) { content() }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16).padding(.vertical, 4)
-                .background(Color(hex: 0x1D1E22), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             if let footer {
-                Text(footer).font(.system(size: 12.5)).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
+                Text(footer).font(.system(size: 12)).foregroundStyle(Color(hex: 0xA4A4AB)).fixedSize(horizontal: false, vertical: true)
                     .lineSpacing(2)
             }
         }
@@ -511,17 +530,17 @@ private struct Row<Trailing: View>: View {
                 Image(systemName: icon).font(.system(size: 15))
                     .foregroundStyle(Theme.dim).frame(width: 20).accessibilityHidden(true)
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.text)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.system(size: 14, weight: .regular)).foregroundStyle(Theme.text)
                 if let detail, !detail.isEmpty {
-                    Text(detail).font(.system(size: 12.5)).foregroundStyle(Theme.dim)
+                    Text(detail).font(.system(size: 12.5)).foregroundStyle(Color(hex: 0xAAA9AF))
                         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }
             }
             Spacer(minLength: 0)
             trailing()
         }
-        .padding(.vertical, 10)
+        .padding(.vertical, 12)
     }
 }
 
@@ -567,7 +586,7 @@ private struct AccountRow: View {
                 Image(systemName: icon).font(.system(size: 15)).frame(width: 20).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text(account.label).font(.system(size: 13, weight: .medium))
+                        Text(account.label).font(.system(size: 14))
                         if account.kind == "subscription" {
                             Text("Subscription").font(.system(size: 11)).foregroundStyle(Theme.dim)
                         }
@@ -598,7 +617,7 @@ private struct AccountRow: View {
                 Button("Connect") { model.connect(account.id) }.buttonStyle(GlassButtonStyle(prominent: true)).transition(.opacity)
             }
         }
-        .padding(.vertical, 10)
+        .padding(.vertical, 12)
         .disabled(model.isRunning || model.loginPending != nil)
         .animation(Theme.snappy, value: pending)
         .animation(Theme.snappy, value: account.connected)
@@ -628,7 +647,7 @@ private struct KeyRow: View {
                              : AnyLayout(HStackLayout(spacing: 12))
         layout {
             VStack(alignment: .leading, spacing: 2) {
-                Text(name).font(.system(size: 13, weight: .medium))
+                Text(name).font(.system(size: 14))
                 if has || p?.ready == true {
                     Text(has ? "Stored in Keychain" : "From your shell")
                         .font(.system(size: 12)).foregroundStyle(Theme.dim)
@@ -652,7 +671,7 @@ private struct KeyRow: View {
                 }
             }
         }
-        .padding(.vertical, 10)
+        .padding(.vertical, 12)
         .disabled(model.isRunning)
         if let error = drafts.keyErrors[id] {
             Text(error).font(.system(size: 12)).foregroundStyle(Theme.err).padding(.bottom, 8)
@@ -699,7 +718,7 @@ private struct ModelRow: View {
         let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
                              : AnyLayout(HStackLayout(spacing: 12))
         layout {
-            Text(p.label).font(.system(size: 13, weight: .medium))
+            Text(p.label).font(.system(size: 13.5))
                 .foregroundStyle(p.ready ? Theme.text : Theme.dim)
                 .frame(width: compact ? nil : 104, alignment: .leading)
             modelField("Model", prompt: p.model, cascade: false)
@@ -728,6 +747,7 @@ private struct PermissionRow: View {
     let title: String
     let detail: String
     let granted: Bool
+    var optional = false
     let action: () -> Void
 
     var body: some View {
@@ -737,9 +757,9 @@ private struct PermissionRow: View {
                     Image(systemName: "checkmark").font(.system(size: 9.5, weight: .bold))
                     Text("Granted")
                 }
-                .font(.system(size: 12, weight: .medium)).foregroundStyle(Color(hex: 0x89D7B1))
+                .font(.system(size: 12, weight: .medium)).foregroundStyle(Color(hex: 0xA0CAAC))
             } else {
-                Button("Grant…", action: action).buttonStyle(GlassButtonStyle(prominent: true))
+                Button("Grant…", action: action).buttonStyle(GlassButtonStyle(prominent: !optional))
                     .accessibilityLabel("Grant \(title) access")
             }
         }

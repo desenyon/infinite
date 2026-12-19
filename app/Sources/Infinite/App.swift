@@ -213,6 +213,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let session, session.panel.isVisible else { return }
             if session.model.question != nil { session.model.replyFocusTick += 1 }
         }
+        model.onNewInfinite = { [weak self, weak session] in
+            guard let self, let session, self.active === session, !self.voice.active else { return }
+            self.newSession()
+        }
         model.onOpenSettings = { [weak session] in
             session?.panel.dismiss()
             session?.settings.show()

@@ -368,3 +368,27 @@ func localAudioReplay() async throws {
     #expect(voice.active && !voice.finishing)
     voice.shutdown()
 }
+
+@MainActor @Test func microphoneCheckHasNoSubmissionPath() async throws {
+    let suite = UUID().uuidString
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    var input = SampleInput()
+    let voice = Voice(defaults: prefs) { input = SampleInput(); return input }
+    defer { voice.shutdown() }
+    voice.onCommand = { _, _ in Issue.record("Mic check dispatched a command") }
+    voice.onCapture = { _ in Issue.record("Mic check opened a command surface") }
+    voice.setEnabled(true)
+    for text in ["Hey Infinite, show me my sessions", "stop listening", "send it", "open Chrome"] {
+        voice.begin(.micCheck)
+        for _ in 0..<100 where voice.preparing { await Task.yield() }
+        let check = input
+        check.segment(text, true)
+        #expect(voice.checkingMic && voice.text == text && !voice.finishing && !voice.visible)
+        if text == "send it" { voice.finish() } else { check.ended(nil) }
+        #expect(voice.enabled && voice.text.isEmpty && voice.mode == .wake)
+        check.segment("Hey infinite, open Chrome", true)
+        check.ended(nil)
+        #expect(!voice.active)
+    }
+}

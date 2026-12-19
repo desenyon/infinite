@@ -184,7 +184,11 @@ final class AppModel {
     @ObservationIgnored var contextPID: Int32 = 0
     var listening = false
     var showHistory = false
-    var provider: String = UserDefaults.standard.string(forKey: "provider") ?? "" {
+    init(provider: String = UserDefaults.standard.string(forKey: "provider") ?? "") {
+        self.provider = provider
+    }
+
+    var provider: String {
         didSet { if oldValue != provider { sessionActive = false }; UserDefaults.standard.set(provider, forKey: "provider") }
     }
     var mode: String = UserDefaults.standard.string(forKey: "mode") ?? "auto" {
@@ -255,6 +259,7 @@ final class AppModel {
     @ObservationIgnored var onAttention: () -> Void = {}
     @ObservationIgnored var onFinish: () -> Void = {}
     @ObservationIgnored var onOpenSettings: () -> Void = {}
+    @ObservationIgnored var onNewInfinite: () -> Void = {}
     @ObservationIgnored private var targetSeq = 0
     @ObservationIgnored var demoPace: Double?
 

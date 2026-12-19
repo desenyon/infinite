@@ -111,7 +111,13 @@ func settingsRenderAllPages() async throws {
     let store = try #require(UserDefaults(suiteName: suite))
     defer { store.removePersistentDomain(forName: suite) }
     store.set(true, forKey: "handsOffNavigation")
-    let model = AppModel()
+    let voice = Voice(defaults: store) { SettingsInput() }
+    defer { voice.shutdown() }
+    voice.setEnabled(true)
+    for _ in 0..<100 where voice.preparing { await Task.yield() }
+    #expect(voice.armed)
+    let model = AppModel(provider: "chatgpt")
+    model.hostState = .ready
     model.version = "0.1.0"
     model.microphoneGranted = true
     model.axTrusted = true
@@ -122,15 +128,13 @@ func settingsRenderAllPages() async throws {
     ]
     model.modelChoices = ["auto": "Automatic"]
     model.keyed = []
-    // Use the test host's default provider slot as the selected mock
-    // account. Assigning model.provider would write shared preferences.
-    model.providers = [("native", "ChatGPT"), ("anthropic", "Anthropic"),
+    model.providers = [("native", "Local"), ("chatgpt", "ChatGPT"), ("anthropic", "Anthropic"),
                        ("openai", "OpenAI"), ("openrouter", "OpenRouter"), ("ollama", "Ollama"),
                        ("lmstudio", "LM Studio"), ("vllm", "vLLM")].map { id, label in
         ProviderInfo(id: id, label: label, model: "Automatic", ready: ["native", "chatgpt"].contains(id),
                      local: false, keyEnv: nil, note: "")
     }
-    for size in [SettingsController.defaultSize, CGSize(width: 416, height: 600)] {
+    for size in [SettingsController.defaultSize, CGSize(width: 416, height: 600), CGSize(width: 748, height: 420)] {
         for page in SettingsPage.allCases {
             let drafts = Drafts()
             drafts.model = [:]
@@ -142,7 +146,7 @@ func settingsRenderAllPages() async throws {
             window.appearance = NSAppearance(named: .darkAqua)
             window.isReleasedWhenClosed = false
             let app = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Infinite.app")
-            let settings = SettingsView(model: model, drafts: drafts, appURL: app,
+            let settings = SettingsView(model: model, drafts: drafts, voice: voice, appURL: app,
                                         hostURL: app.appendingPathComponent("Contents/Resources/runtime/infinite"))
             let host = NSHostingView(rootView: settings.defaultAppStorage(store))
             host.sizingOptions = []

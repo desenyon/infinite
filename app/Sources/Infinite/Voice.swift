@@ -142,7 +142,7 @@ enum SpokenAction: Equatable {
 
 @MainActor @Observable
 final class Voice {
-    enum Mode { case wake, hold, dictate, speak, edit }
+    enum Mode { case wake, hold, dictate, speak, edit, micCheck }
     enum Endpoint: String, CaseIterable {
         case automatic = "Automatic"
         case pause = "After 4 seconds"
@@ -217,7 +217,8 @@ final class Voice {
     private(set) var mode: Mode = .wake
     private(set) var notice: String?
     private(set) var separateTask: (() -> Void)?
-    var visible: Bool { active || notice != nil || (preparing && mode != .wake) }
+    var checkingMic: Bool { mode == .micCheck && (active || preparing) }
+    var visible: Bool { !checkingMic && (active || notice != nil || (preparing && mode != .wake)) }
 
     @ObservationIgnored var onChange: () -> Void = {}
     @ObservationIgnored var onCapture: (Bool) -> Void = { _ in }
@@ -313,6 +314,14 @@ final class Voice {
         armed = false
         lastSound = .now
         lastRevision = lastSound
+        if mode == .micCheck {
+            deadline = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(20))
+                if !Task.isCancelled, self?.checkingMic == true { self?.cancel() }
+            }
+            onChange()
+            return
+        }
         if mode == .wake {
             deadline = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(18))
@@ -348,6 +357,8 @@ final class Voice {
             if !segment.isEmpty { lastRevision = .now }
         }
         text = revised
+        // The Settings test has no dispatch path, even for control words.
+        guard mode != .micCheck else { return }
         if final && !editing && mode != .dictate {
             if gate.latestControl == .cancel { cancel(); return }
             if gate.latestControl == .mute { setEnabled(false); return }
@@ -397,7 +408,7 @@ final class Voice {
     }
 
     func finish() {
-        if preparing { cancel(); return }
+        if preparing || mode == .micCheck { cancel(); return }
         guard active, !finishing else { return }
         finishing = true
         VoiceTiming.mark(.flush, silence: lastSound.duration(to: .now))
@@ -412,6 +423,7 @@ final class Voice {
 
     private func ended(_ error: Error?) {
         if let error { fail(error); return }
+        if mode == .micCheck { cancel(); return }
         guard active, finishing || mode == .dictate else { fail(SpeechFailure.stream); return }
         if gate.unresolved {
             VoiceTiming.mark(.missed)
@@ -506,7 +518,7 @@ final class Voice {
         source = nil
         oldSource?.cancel()
         gate = VoiceGate(manual: false)
-        if active { onCapture(false) }
+        if active && mode != .micCheck { onCapture(false) }
         active = false
         preparing = false
         armed = false
