@@ -8,6 +8,8 @@ final class SettingsController {
 
     init(model: AppModel) { self.model = model }
 
+    func close() { window?.orderOut(nil) }
+
     func show() {
         if window == nil {
             let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 700),
@@ -45,6 +47,7 @@ final class Drafts {
 }
 
 struct SettingsView: View {
+    @AppStorage("keepPanel") private var keepPanel = false
     @AppStorage("allowCode") private var allowCode = false
     @AppStorage("allowPointer") private var allowPointer = false
     @AppStorage("shareWindow") private var shareWindow = false
@@ -121,6 +124,10 @@ struct SettingsView: View {
                 }
 
                 Group_(title: "Agent", footer: "~/.infinite/policy.toml adds command rules, off-limits apps and per-run limits.") {
+                    Row(title: "Keep panel open", detail: "Otherwise tasks collapse into the notch when they start.") {
+                        Toggle("", isOn: $keepPanel).labelsHidden()
+                    }
+                    RowDivider()
                     Row(title: "Share active window", detail: "Include app context with model requests") {
                         Toggle("", isOn: Binding(get: { shareWindow }, set: { shareWindow = $0 })).labelsHidden()
                     }

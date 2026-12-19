@@ -216,6 +216,7 @@ final class AppModel {
     var replayed = false
     var startedAt: Date?
     var finishedAt: Date?
+    var desktopWait = ""
     var currentAction = ""
     var target: Target?
     var error: String?
@@ -519,6 +520,8 @@ final class AppModel {
             replyFocusTick += 1
             bump()
             onAttention()
+        case "desktop_wait":
+            desktopWait = m.str("operation")
         case "approval":
             approvals.append(Approval(id: m.int("id"), command: m.str("command"), reason: m.str("reason")))
             bump()
@@ -567,6 +570,7 @@ final class AppModel {
     private func finish() {
         guard phase == .running else { return }
         phase = .finished
+        desktopWait = ""
         finishedAt = Date()
         currentAction = ""
         approvals = []

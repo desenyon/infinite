@@ -100,7 +100,7 @@ final class PanelController: NSObject, NSWindowDelegate {
         panel.allowKey = key
         if key {
             panel.makeKeyAndOrderFront(nil)
-            model.focusTick += 1
+            if model.question != nil { model.replyFocusTick += 1 } else { model.focusTick += 1 }
         } else {
             if panel.isKeyWindow { panel.orderOut(nil) }  // hand focus back to the app below
             panel.orderFrontRegardless()
@@ -111,6 +111,11 @@ final class PanelController: NSObject, NSWindowDelegate {
             panel.animator().alphaValue = 1
             if let target { panel.animator().setFrame(target, display: true) }
         }
+    }
+
+    func dismiss() {
+        panel.orderOut(nil)
+        panel.alphaValue = 1
     }
 
     func hide() {
@@ -131,7 +136,7 @@ final class PanelController: NSObject, NSWindowDelegate {
     }
 
     func toggle() {
-        if panel.isVisible && (panel.isKeyWindow || model.isRunning) { hide() } else { show(key: !model.isRunning) }
+        if panel.isVisible && (panel.isKeyWindow || model.isRunning && !model.needsUser) { hide() } else { show(key: !model.isRunning || model.needsUser) }
     }
 
     /// Run started: step back so the agent can work, but stay visible as a live monitor.
@@ -144,7 +149,7 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     func windowDidResignKey(_ notification: Notification) {
         // Like Spotlight: clicking elsewhere dismisses an idle panel. A running one stays as a monitor.
-        if model.phase != .running && !model.listening { hide() }
+        if panel.isVisible && model.phase != .running && !model.listening { hide() }
     }
 
     private func activeScreen() -> NSScreen {
@@ -200,124 +205,6 @@ final class HUDPanel: NSPanel {
         sharingType = Capture.exclude ? .none : .readOnly  // keep our chrome out of the agent's screenshots
     }
     override var canBecomeKey: Bool { false }
-}
-
-@MainActor
-final class HUDController {
-    let panel = HUDPanel()
-    private let model: AppModel
-    private var shown = false
-
-    init(model: AppModel, open: @escaping () -> Void) {
-        self.model = model
-        let (view, _) = glassView(HUDView(model: model, open: open), radius: 22)
-        panel.contentView = view
-    }
-
-    func update(panelVisible: Bool) {
-        let recent = model.finishedAt.map { Date().timeIntervalSince($0) < 4 } ?? false
-        let want = !panelVisible && (model.isRunning || (model.phase == .finished && recent))
-        guard want != shown else { return }
-        shown = want
-        let screen = NSScreen.main ?? NSScreen.screens[0]
-        let vf = screen.visibleFrame
-        let w: CGFloat = 440, h: CGFloat = 44
-        let final = NSRect(x: (vf.midX - w / 2).rounded(), y: vf.maxY - h - 10, width: w, height: h)
-        if want {
-            panel.setFrame(final.offsetBy(dx: 0, dy: 14), display: false)
-            panel.alphaValue = 0
-            panel.orderFrontRegardless()
-            NSAnimationContext.runAnimationGroup { c in
-                c.duration = 0.28
-                c.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1)
-                panel.animator().setFrame(final, display: true)
-                panel.animator().alphaValue = 1
-            }
-        } else {
-            NSAnimationContext.runAnimationGroup({ c in
-                c.duration = 0.18
-                panel.animator().alphaValue = 0
-                panel.animator().setFrame(final.offsetBy(dx: 0, dy: 10), display: true)
-            }, completionHandler: { [weak self] in
-                MainActor.assumeIsolated {
-                    if self?.shown == false { self?.panel.orderOut(nil) }
-                }
-            })
-        }
-    }
-}
-
-struct HUDView: View {
-    let model: AppModel
-    let open: () -> Void
-
-    var body: some View {
-        HStack(spacing: 11) {
-            Glyph(active: model.isRunning, size: 20, color: tint)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(headline).font(.system(size: 11, weight: .medium)).foregroundStyle(headColor).lineLimit(1)
-                Text(detail).font(Theme.mono(11)).foregroundStyle(Theme.dim).lineLimit(1).truncationMode(.middle)
-                    .contentTransition(.opacity)
-                    .shimmer(model.isRunning && !model.needsUser && model.typing.isEmpty && model.currentAction.isEmpty)
-            }
-            Spacer(minLength: 6)
-            if model.totals.prompt > 0 {
-                HStack(spacing: 4) {
-                    Ring(value: model.totals.cachedShare, color: Theme.cached, size: 11, line: 2)
-                    Text(Fmt.tok(model.totals.prompt + model.totals.output))
-                        .font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundStyle(Theme.text.opacity(0.8))
-                        .contentTransition(.numericText())
-                }
-            }
-            if model.isRunning {
-                Button(action: model.stop) {
-                    RoundedRectangle(cornerRadius: 1.5).fill(Theme.text).frame(width: 7, height: 7)
-                        .frame(width: 24, height: 24)
-                        .background(Circle().fill(Color.white.opacity(0.08)))
-                        .overlay(Circle().stroke(Theme.hair, lineWidth: 0.8))
-                }
-                .buttonStyle(.plain)
-                .help("Stop")
-            }
-        }
-        .padding(.leading, 12).padding(.trailing, 10)
-        .frame(width: 440, height: 44)
-        .contentShape(Rectangle())
-        .onTapGesture(perform: open)
-        .environment(\.colorScheme, .dark)
-        .animation(Theme.spring, value: model.currentAction)
-        .animation(Theme.spring, value: model.totals)
-    }
-
-    private var tint: Color {
-        if model.needsUser { return Theme.warn }
-        if model.phase == .finished { return model.status == "done" ? Theme.ok : Theme.dim }
-        return .white
-    }
-
-    private var headline: String {
-        if model.question != nil { return "Needs your answer" }
-        if !model.approvals.isEmpty { return "Waiting for your approval" }
-        if model.phase == .finished && model.receipt.verified > 0 { return model.receipt.evidence }
-        if model.phase == .finished { return model.status == "done" ? "Done" : model.status == "interrupted" ? "Stopped" : "Stopped: \(model.status)" }
-        if model.runProvider == "native" { return "On device · " + model.runTask }
-        if model.replayed && model.currentStep == 0 { return "Replaying trajectory · 0 tokens" }
-        return "Step \(max(1, model.currentStep)) · \(model.runTask)"
-    }
-
-    private var headColor: Color {
-        if model.needsUser { return Theme.warn }
-        if model.phase == .finished { return model.status == "done" ? Theme.ok : Theme.dim }
-        return Theme.text
-    }
-
-    private var detail: String {
-        if let q = model.question { return q }
-        if let a = model.approvals.first { return a.command }
-        if model.phase == .finished { return model.answer }
-        if !model.typing.isEmpty { return model.typing }
-        return model.currentAction.isEmpty ? "thinking…" : model.currentAction
-    }
 }
 
 // MARK: - Target overlay

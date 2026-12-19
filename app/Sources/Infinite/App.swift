@@ -18,18 +18,17 @@ enum Main {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let model = AppModel()
-    let host = HostProcess()
+    let workspace = Infinites()
+    private var active: InfiniteSession { workspace.selected }
+    private var model: AppModel { active.model }
+    private var panel: PanelController { active.panel }
+    private var settings: SettingsController { active.settings }
+    private var notch: NotchController!
     let voice = Voice()
-    private var panel: PanelController!
-    private var hud: HUDController!
-    private var overlay: OverlayController!
-    private var settings: SettingsController!
     private var statusItem: NSStatusItem!
     private var hotkey: Hotkey?
     private var holdTimer: Timer?
     private var heldForVoice = false
-    private var restarts = 0
     private var dashboard: Process?
     private var dashboardURL: URL?
     private var shellEnv: [String: String] = [:]
@@ -39,17 +38,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: lifecycle
 
     func applicationDidFinishLaunching(_ note: Notification) {
-        panel = PanelController(model: model)
-        hud = HUDController(model: model) { [weak self] in self?.panel.show(key: false); self?.syncHUD() }
-        overlay = OverlayController(model: model)
-        settings = SettingsController(model: model)
-        wireModel()
+        notch = NotchController(workspace: workspace, open: { [weak self] session in
+            self?.open(session)
+        }, create: { [weak self] in self?.newSession() })
+        wireModel(active)
         wireVoice()
         setupStatusItem()
         setupHotkey()
-        NotificationCenter.default.addObserver(forName: .infinitePanelVisibility, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.syncHUD() }
-        }
         NotificationCenter.default.addObserver(forName: .infiniteToggleVoice, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.toggleVoice() }
         }
@@ -58,7 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Start the agent now with the PATH from last launch; the login shell (~0.4 s) is read in
         // parallel and pushed to the running host, so nothing waits on it.
         if let path = UserDefaults.standard.string(forKey: "shellPATH") { shellEnv["PATH"] = path }
-        startHost()
+        startHost(active)
         handleLaunchArguments()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let env = ShellEnvironment.load()
@@ -66,74 +61,130 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self, !env.isEmpty else { return }
                 self.shellEnv = env
                 if let path = env["PATH"] { UserDefaults.standard.set(path, forKey: "shellPATH") }
-                self.host.send(["type": "env", "vars": env])
+                self.workspace.sessions.forEach { $0.host.send(["type": "env", "vars": env]) }
             }
         }
         let args = CommandLine.arguments
+        if args.contains("--accessibility") || args.contains("--notch") { return }
         if !UserDefaults.standard.bool(forKey: "launchedBefore") || args.contains("--show") {
             UserDefaults.standard.set(true, forKey: "launchedBefore")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.panel.show(key: true) }
         }
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let shelves = workspace.sessions.map(\.shelf)
+        guard shelves.contains(where: { $0.busy || !$0.parked.isEmpty }) else { return .terminateNow }
+        Task {
+            for shelf in shelves {
+                while shelf.busy { try? await Task.sleep(for: .milliseconds(50)) }
+                if !shelf.parked.isEmpty { shelf.change() }
+            }
+            while shelves.contains(where: \.busy) { try? await Task.sleep(for: .milliseconds(50)) }
+            if shelves.contains(where: { !$0.parked.isEmpty }) {
+                let alert = NSAlert()
+                alert.messageText = "Some windows couldn’t be restored."
+                alert.informativeText = "You can reopen them from the Dock."
+                alert.addButton(withTitle: "Keep Infinite open")
+                alert.addButton(withTitle: "Quit anyway")
+                sender.reply(toApplicationShouldTerminate: alert.runModal() == .alertSecondButtonReturn)
+            } else {
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+        }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ note: Notification) {
         quitting = true
-        host.stop()
+        workspace.sessions.forEach { $0.shutdown() }
         dashboard?.terminate()
     }
 
-    // MARK: host
+    @objc private func newSession() {
+        guard voiceOwner == nil else { return }
+        let session = workspace.add()
+        wireModel(session)
+        startHost(session)
+        open(session)
+    }
 
-    private func startHost() {
-        model.hostState = .starting
+    private func open(_ session: InfiniteSession) {
+        guard voiceOwner == nil || session === active else { return }
+        workspace.select(session)
+        notch.collapse()
+        panel.show(key: !model.isRunning || model.needsUser)
+    }
+
+    private func startHost(_ session: InfiniteSession) {
+        guard !session.closed, !quitting else { return }
+        session.model.hostState = .starting
         do {
-            try host.start(environment: shellEnv)
+            try session.host.start(environment: shellEnv)
         } catch {
-            model.hostState = .failed(error.localizedDescription)
+            session.model.hostState = .failed(error.localizedDescription)
         }
     }
 
-    private func hostExited(_ code: Int32, _ stderr: String) {
+    private func hostExited(_ session: InfiniteSession, _ code: Int32, _ stderr: String) {
+        guard !session.closed, !quitting else { return }
+        let model = session.model
+        model.sessionActive = false
         if model.isRunning {
             model.apply(["type": "finish", "status": "error", "answer": "The agent process exited (\(code))."])
         }
         let why = stderr.split(separator: "\n").suffix(3).joined(separator: "\n")
-        guard restarts < 3, !quitting else {
+        guard session.restarts < 3 else {
             model.hostState = .failed(why.isEmpty ? "exit code \(code)" : why)
             return
         }
-        restarts += 1
-        DispatchQueue.main.asyncAfter(deadline: .now() + Double(restarts)) { [weak self] in self?.startHost() }
+        session.restarts += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + Double(session.restarts)) { [weak self, weak session] in
+            if let session { self?.startHost(session) }
+        }
     }
 
-    private func wireModel() {
-        model.send = { [weak self] m in self?.host.send(m) }
-        host.onMessage = { [weak self] m in
-            if m["type"] as? String == "ready" { self?.restarts = 0 }
-            self?.model.apply(m)
+    private func wireModel(_ session: InfiniteSession) {
+        let model = session.model
+        model.send = { [weak session] message in session?.host.send(message) }
+        session.shelf.availability = { [weak self, weak session] available in
+            guard let self, let session else { return }
+            session.host.send(["type": "desktop", "available": available && self.active === session])
+            if !available { session.panel.dismiss() }
         }
-        host.onExit = { [weak self] code, err in self?.hostExited(code, err) }
-        model.onRunStart = { [weak self] in
-            self?.panel.yieldFocus()
-        }
-        model.onAttention = { [weak self] in
-            guard let self else { return }
-            if self.model.question != nil {
-                self.panel.show(key: true)
-                self.model.replyFocusTick += 1
-            } else if !self.panel.isVisible {
-                self.panel.show(key: false)
+        session.host.onMessage = { [weak self, weak session] m in
+            guard let self, let session, !session.closed else { return }
+            switch m.str("type") {
+            case "ready":
+                session.restarts = 0
+                session.host.send(["type": "desktop", "available": self.active === session && session.shelf.parked.isEmpty && !session.shelf.busy])
+            case "target":
+                guard self.active === session && session.shelf.parked.isEmpty else { return }
+                if session.overlay == nil { session.overlay = OverlayController(model: session.model) }
+            case "login_done":
+                for other in self.workspace.sessions where other !== session {
+                    other.model.sessionActive = false
+                    other.host.send(["type": "accounts"])
+                    other.host.send(["type": "providers"])
+                }
+            default: break
             }
-            NSSound(named: "Tink")?.play()
+            session.model.apply(m)
         }
-        model.onFinish = { [weak self] in
-            guard let self else { return }
-            self.syncHUD()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4.2) { [weak self] in self?.syncHUD() }
+        session.host.onExit = { [weak self, weak session] code, err in
+            if let session { self?.hostExited(session, code, err) }
         }
-        model.onOpenSettings = { [weak self] in
-            self?.panel.hide()
-            self?.settings.show()
+        model.onRunStart = { [weak session] in
+            if UserDefaults.standard.bool(forKey: "keepPanel") { session?.panel.yieldFocus() }
+            else { session?.panel.dismiss() }
+        }
+        model.onAttention = { [weak session] in
+            guard let session, session.panel.isVisible else { return }
+            if session.model.question != nil { session.model.replyFocusTick += 1 }
+        }
+        model.onOpenSettings = { [weak session] in
+            session?.panel.dismiss()
+            session?.settings.show()
         }
     }
 
@@ -141,19 +192,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func track() {
         withObservationTracking {
-            _ = model.phase
-            _ = model.needsUser
+            _ = workspace.running
+            _ = workspace.waiting
             _ = model.listening
         } onChange: { [weak self] in
             DispatchQueue.main.async { [weak self] in
-                self?.syncHUD()
                 self?.syncIcon()
                 self?.track()
             }
         }
     }
 
-    private func syncHUD() { hud.update(panelVisible: panel.isVisible) }
 
     // MARK: menu bar
 
@@ -174,7 +223,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// While working, the menu bar glyph breathes; it stays still otherwise.
     private func syncIcon() {
-        let busy = model.isRunning || model.listening
+        let busy = workspace.running > 0 || model.listening
         if busy && iconTimer == nil {
             var t = 0.0
             iconTimer = Timer.scheduledTimer(withTimeInterval: 1 / 20, repeats: true) { [weak self] _ in
@@ -195,13 +244,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             showMenu()
         } else {
             panel.toggle()
-            syncHUD()
         }
     }
 
     private func showMenu() {
         let m = NSMenu()
         m.addItem(withTitle: "Open Infinite", action: #selector(openPanel), keyEquivalent: " ").keyEquivalentModifierMask = [.option]
+        m.addItem(withTitle: "New Infinite", action: #selector(newSession), keyEquivalent: "n")
+        m.addItem(withTitle: "Show Infinites", action: #selector(showNotch), keyEquivalent: "i")
         if model.isRunning { m.addItem(withTitle: "Stop Task", action: #selector(stopTask), keyEquivalent: "") }
         m.addItem(.separator())
         m.addItem(withTitle: "Token Dashboard", action: #selector(openDashboard), keyEquivalent: "d")
@@ -217,7 +267,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem.menu = nil
     }
 
-    @objc private func openPanel() { panel.show(key: !model.isRunning); syncHUD() }
+    @objc private func openPanel() { open(active) }
+    @objc private func showNotch() { notch.expand() }
     @objc private func stopTask() { model.stop() }
     @objc private func openSettings() { settings.show() }
     @objc private func quit() { NSApp.terminate(nil) }
@@ -270,27 +321,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.holdTimer?.invalidate()
+                self.holdTimer = nil
                 if self.heldForVoice {
                     self.heldForVoice = false
                     self.voice.stop()
                 } else {
                     self.panel.toggle()
-                    self.syncHUD()
                 }
             }
         }
     }
 
+    private weak var voiceOwner: InfiniteSession?
     private var submitAfterVoice = false
 
     private func wireVoice() {
-        voice.onText = { [weak self] text in self?.model.draft = text }
-        voice.onLevel = { [weak self] l in self?.model.micLevel = self.map { $0.model.micLevel * 0.4 + l * 0.6 } ?? l }
+        voice.onText = { [weak self] text in self?.voiceOwner?.model.draft = text }
+        voice.onLevel = { [weak self] level in
+            guard let model = self?.voiceOwner?.model else { return }
+            model.micLevel = model.micLevel * 0.4 + level * 0.6
+        }
         voice.onEnd = { [weak self] in
-            guard let self else { return }
-            self.model.listening = false
-            if self.submitAfterVoice && !self.model.draft.trimmingCharacters(in: .whitespaces).isEmpty {
-                self.model.submit()
+            guard let self, let model = self.voiceOwner?.model else { return }
+            self.voiceOwner = nil
+            model.listening = false
+            if self.submitAfterVoice && !model.draft.trimmingCharacters(in: .whitespaces).isEmpty {
+                model.submit()
             }
             self.submitAfterVoice = false
         }
@@ -301,19 +357,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func startVoice(autoSubmit: Bool) {
+        guard voiceOwner == nil, !model.isRunning else { return }
+        let model = active.model
+        voiceOwner = active
+        model.listening = true
         panel.show(key: true)
-        syncHUD()
         Task { @MainActor in
             if let err = await voice.authorize() {
                 model.error = err
+                model.listening = false
+                voiceOwner = nil
+                return
+            }
+            if autoSubmit && holdTimer == nil {
+                model.listening = false
+                voiceOwner = nil
                 return
             }
             do {
                 model.draft = ""
                 submitAfterVoice = autoSubmit
                 try voice.start()
-                model.listening = true
             } catch {
+                model.listening = false
+                voiceOwner = nil
                 model.error = "Couldn't start the microphone: \(error.localizedDescription)"
             }
         }
@@ -322,22 +389,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: scripting hooks (used for demos and visual checks)
 
     /// Dev/screenshot hook: once the current run finishes, send `task` as a follow-up turn.
-    private func followUp(_ task: String) {
+    private func followUp(_ task: String, session: InfiniteSession) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            guard let self else { return }
-            if self.model.canFollowUp {
+            guard let self, self.active === session else { return }
+            if session.model.canFollowUp {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
-                    self.model.draft = task
-                    self.model.submit()
+                    guard self.active === session else { return }
+                    session.model.draft = task
+                    session.model.submit()
                 }
             } else {
-                self.followUp(task)
+                self.followUp(task, session: session)
             }
         }
     }
 
     private func handleLaunchArguments() {
         let args = CommandLine.arguments
+        if args.contains("--accessibility") { Permissions.requestAccessibility() }
+        if args.contains("--notch") { notch.expand() }
         if let i = args.firstIndex(of: "--provider"), i + 1 < args.count { model.provider = args[i + 1] }
         if let i = args.firstIndex(of: "--pace"), i + 1 < args.count { model.demoPace = Double(args[i + 1]) }
         if let i = args.firstIndex(of: "--run"), i + 1 < args.count {
@@ -347,7 +417,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.model.draft = task == "demo" ? "" : task
                 if task == "demo" { self?.model.provider = "demo" }
                 self?.model.submit()
-                if let j = args.firstIndex(of: "--follow"), j + 1 < args.count { self?.followUp(args[j + 1]) }
+                if let j = args.firstIndex(of: "--follow"), j + 1 < args.count { if let self { self.followUp(args[j + 1], session: self.active) } }
                 if args.contains("--hud") {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self?.panel.hide() }
                 }
