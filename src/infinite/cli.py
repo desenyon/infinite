@@ -149,8 +149,10 @@ def cmd_run(args):
     from .providers import make
 
     task = " ".join(args.task) or sys.stdin.read()
-    provider = make(args.provider, args.model, args.base_url, cache_ttl=args.cache_ttl)
-    strong = make(args.provider, args.cascade, args.base_url, cache_ttl=args.cache_ttl) if args.cascade else None
+    from .tools.objects import resolve_request
+    direct = resolve_request(task)
+    provider = make("native") if direct else make(args.provider, args.model, args.base_url, cache_ttl=args.cache_ttl)
+    strong = make(args.provider, args.cascade, args.base_url, cache_ttl=args.cache_ttl) if args.cascade and not direct else None
     hooks = _Hooks()
     reg = _registry(args, interactive=True, hooks=hooks)
     return _drive(args, provider, task, reg, hooks, use_macros=not args.no_macros, strong=strong)

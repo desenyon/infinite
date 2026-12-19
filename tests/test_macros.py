@@ -37,7 +37,7 @@ def test_term_keys_are_not_params(tmp_path):
     assert m.render({"who": "x"}) == ['term send py "1{enter}"', "$ echo x"]
 
 
-def test_variant_replays_with_zero_model_calls(tmp_path):
+def test_variant_copies_with_zero_model_calls(tmp_path):
     (tmp_path / "src").mkdir()
     for i in range(4):
         (tmp_path / "src" / f"f{i}.txt").write_text(str(i))
@@ -51,10 +51,10 @@ def test_variant_replays_with_zero_model_calls(tmp_path):
     a, prov = agent(["$ mkdir -p ./out_a && cp ./src/f1.txt ./out_a/", "done copied"])
     res = a.run("copy ./src/f1.txt into ./out_a")
     assert res.status == "done" and len(prov.calls) == 2
-    m = MacroStore(str(state / "macros")).all()[0]
-    assert m.task == "copy {path1} into {path2}" and m.params == ["path1", "path2"]
+    assert MacroStore(str(state / "macros")).all() == []
+    (tmp_path / "out_b").mkdir()
 
     b, prov2 = agent(["done should not be called"])
-    res2 = b.run("Copy ./src/f3.txt into ./out_b")
-    assert res2.replayed and prov2.calls == [] and res2.usage.prompt == 0
+    res2 = b.run("Copy ./src/f3.txt to ./out_b")
+    assert res2.model == "native" and prov2.calls == [] and res2.usage.prompt == 0
     assert (tmp_path / "out_b" / "f3.txt").read_text() == "3"

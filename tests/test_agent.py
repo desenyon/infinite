@@ -19,7 +19,7 @@ def make(tmp_path, script):
     return agent, prov, reg
 
 
-def test_agent_batch_done_and_macro_replay(tmp_path):
+def test_agent_batch_done_without_automatic_shell_replay(tmp_path):
     script = [
         "# create the file\nI'll write it now.\nwrite out.txt <<E\nhello\nE\n$ cat out.txt",
         "done wrote out.txt",
@@ -33,22 +33,22 @@ def test_agent_batch_done_and_macro_replay(tmp_path):
     assert second_msgs[1].role == "assistant" and "I'll write" not in second_msgs[1].text
     assert "[2] hello" in second_msgs[2].text
     (tmp_path / "out.txt").unlink()
-    # Identical task: replayed with zero model calls.
+    # Free-form commands require new reasoning even when wording matches.
     agent2, prov2, _ = make(tmp_path, ["done should not be called"])
     res2 = agent2.run("Make out.txt saying hello.")
-    assert res2.replayed and res2.usage.prompt == 0 and prov2.calls == []
-    assert (tmp_path / "out.txt").read_text() == "hello\n"
+    assert not res2.replayed and len(prov2.calls) == 1
+    assert not (tmp_path / "out.txt").exists()
     reg.close()
 
 
-def test_macro_failure_falls_back_to_model(tmp_path):
+def test_manual_macro_failure_stops_at_failed_command(tmp_path):
     store = MacroStore(str(tmp_path / ".inf/macros"))
     store.save(MacroStore.auto_name("do thing"), "do thing", ["$ echo step1", "$ false", "$ echo never"])
     agent, prov, reg = make(tmp_path, ["done recovered"])
     res = agent.run("do thing")
     assert res.status == "done" and not res.replayed and len(prov.calls) == 1
-    first = prov.calls[0][1][0].text
-    assert "✓ $ echo step1" in first and "cached replay stopped" in first
+    ok, done, note = agent.replay(store.all()[0])
+    assert not ok and done == ["$ echo step1"] and "$ false" in note
     reg.close()
 
 

@@ -5,7 +5,19 @@ import os
 
 from .base import Completion, Msg, Provider, Usage  # noqa: F401
 
+class Native(Provider):
+    name = "native"
+    model = "on-device"
+
+    def stream(self, *args, **kwargs):
+        from .base import ProviderError
+        raise ProviderError("Native supports list files, find notes/reminders TEXT, events YYYY-MM-DD, "
+                            "count lines in PATH, copy PATH to DEST and object @ID VERB. "
+                            "Choose a model for other tasks.")
+
+
 PRESETS = {
+    "native": ("native", "", None, "INFINITE_NATIVE_MODEL", "on-device"),
     # name: (kind, base_url, key env, default model env, fallback model)
     "anthropic": ("anthropic", "https://api.anthropic.com", "ANTHROPIC_API_KEY", "INFINITE_ANTHROPIC_MODEL", "claude-sonnet-5-5"),
     "openai": ("openai", "https://api.openai.com/v1", "OPENAI_API_KEY", "INFINITE_OPENAI_MODEL", "gpt-5"),
@@ -27,6 +39,8 @@ def make(name: str, model: str | None = None, base_url: str | None = None, api_k
     model = model or os.environ.get(model_env) or fallback
     key = api_key or (os.environ.get(key_env) if key_env else None)
     url = base_url or url
+    if kind == "native":
+        return Native()
     if kind == "chatgpt":
         from .chatgpt import ChatGPT
 

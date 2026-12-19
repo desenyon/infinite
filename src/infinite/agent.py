@@ -233,7 +233,10 @@ class Agent:
         cont = follow_up and self.session is not None
         if not cont:
             self.provider = self.base_provider
-        ledger = Ledger(os.path.join(self.state_dir, "runs"), task, self.provider.name, self.provider.model,
+        from .tools.objects import resolve_request
+        direct = self.provider.name != "demo" and resolve_request(task)
+        route, model = ("native", "on-device") if direct else (self.provider.name, self.provider.model)
+        ledger = Ledger(os.path.join(self.state_dir, "runs"), task, route, model,
                         budget=self.budget,
                         cost_fn=lambda u: pricing.cost(self.provider.model, u, self.cache_ttl))
         if cont:
@@ -247,33 +250,27 @@ class Agent:
         self.turns += 1
         trajectory: list[str] = []
         escalated = False
-        self.emit("start", {"task": task, "provider": self.provider.name, "model": self.provider.model,
+        self.emit("start", {"task": task, "provider": route, "model": model,
                             "run": ledger.id, "budget": self.budget, "follow_up": cont, "turn": self.turns,
                             "cascade": self.cascade.strong.model if self.cascade else None})
 
-        # Follow-ups lean on the conversation ("now do the same for X"), so they never replay or teach macros.
-        use_macros = use_macros and not cont
-        if use_macros and self.macros:
-            hit = self.macros.match(task)
-            macro, values = hit if hit else (None, {})
-            if macro:
-                self.emit("macro", {"name": macro.name, "steps": len(macro.steps), "params": values})
-                ok, done, note = self.replay(macro, values)
-                macro.runs += 1
-                if ok:
-                    self.macros.put(macro)
-                    ledger.event("macro_replay", name=macro.name, ok=True, steps=len(done))
-                    answer = f"replayed cached trajectory {macro.name} ({len(done)} steps, 0 tokens)"
-                    ledger.finish("done", answer)
-                    self.emit("finish", {"status": "done", "answer": answer, "summary": ledger.summary(),
-                                         "run": ledger.id, "usage": Usage(), "cost": 0.0, "steps": 0})
-                    return RunResult("done", answer, 0, Usage(), ledger.id, replayed=True, trajectory=done, cost=0.0)
-                macro.failures += 1
-                self.macros.put(macro)
-                ledger.event("macro_replay", name=macro.name, ok=False, note=note)
-                history.seed_progress([f"✓ {d.splitlines()[0][:140]}" for d in done] +
-                                      [f"✗ (cached replay stopped here) {note}", "Continue from this state."])
-                trajectory.extend(done)
+        # A typed plan is cheaper and safer than replaying a past model's text.
+        if direct:
+            self.emit("action", {"index": 1, "command": direct.raw})
+            result = self.registry.execute(direct)
+            status = "interrupted" if self.cancel.is_set() else "done" if result.verified else "error"
+            answer = result.text
+            ledger.result(1, direct.raw, result.ok, 0, 0, answer)
+            ledger.event("native", operation=direct.name, verified=result.verified)
+            ledger.finish(status, answer)
+            self.emit("result", {"index": 1, "command": direct.raw, "text": answer,
+                                 "tokens": 0, "ok": result.ok, "verified": result.verified})
+            history.add_assistant(direct.raw)
+            history.add_results([Block(1, direct.raw, answer, result.ok)])
+            self.session = (system, history)
+            self.emit("finish", {"status": status, "answer": answer, "summary": ledger.summary(),
+                                 "run": ledger.id, "usage": Usage(), "cost": 0.0, "steps": 0})
+            return RunResult(status, answer, 0, Usage(), ledger.id, cost=0.0, model="native")
 
         system = system or prompts.system(self.registry.prompt_docs())
         self.session = (system, history)
@@ -336,10 +333,6 @@ class Agent:
             status, answer = "error", f"{type(e).__name__}: {e}"
         ledger.finish(status, answer)
 
-        if status == "done" and use_macros and self.macros and trajectory and \
-                any(not s.startswith("use ") for s in trajectory):
-            m = self.macros.learn(task, trajectory)
-            self.emit("macro_saved", {"name": m.name, "steps": len(m.steps)})
         self.emit("finish", {"status": status, "answer": answer, "summary": ledger.summary(), "run": ledger.id,
                              "usage": ledger.usage, "cost": ledger.cost(), "steps": ledger.steps,
                              "escalated": escalated, "model": self.provider.model, "turn": self.turns})

@@ -34,6 +34,7 @@ class Result:
     stale_key: str | None = None  # a later result with the same key supersedes this one
     raw_tokens: int = 0  # size before compression/diffing (for savings accounting)
     replay: str | None = None  # stable re-executable form for macros ("" = skip on replay)
+    verified: bool = False
     observe: bool = False  # pure observation; skipped when replaying a macro
 
 
@@ -206,7 +207,7 @@ class Registry:
                     ctx.require_review(action.raw, "foreground")
                 elif verdict and verdict[0] == "confirm" and ts.name not in {"shell", "term"}:
                     ctx.require_review(action.raw, "policy")
-                elif ctx.confirm and not tool.observe:
+                elif ctx.confirm and not tool.observe and ts.name != "objects":
                     ctx.require_review(action.raw, "confirm")
             if ctx.cancelled():
                 return Result("cancelled", ok=False)
@@ -237,7 +238,7 @@ class UsageError(Exception):
 
 
 def default_toolsets() -> list[Toolset]:
-    from . import fs, shell, ax_macos, web, screen, script, term
+    from . import fs, shell, ax_macos, web, screen, script, term, objects
 
-    return [shell.toolset(), fs.toolset(), term.toolset(), script.toolset(), ax_macos.toolset(), web.toolset(),
+    return [objects.toolset(), shell.toolset(), fs.toolset(), term.toolset(), script.toolset(), ax_macos.toolset(), web.toolset(),
             screen.toolset()]

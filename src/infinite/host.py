@@ -94,11 +94,13 @@ class Host:
 
         linked = auth.load()
         for name, (kind, url, key_env, model_env, fallback) in PRESETS.items():
-            local = url.startswith("http://localhost")
+            local = name == "native" or url.startswith("http://localhost")
             account = name if name in auth.ACCOUNTS else None
             connected = bool(linked.get(name)) or (name == "github" and bool(os.environ.get("GITHUB_TOKEN")))
             has_key = bool(keys.get(name) or (key_env and os.environ.get(key_env))) or connected
-            if account and not key_env:
+            if name == "native":
+                ready = True
+            elif account and not key_env:
                 ready = connected
             else:
                 ready = has_key if key_env and not local else not local  # local: probed below
@@ -310,9 +312,11 @@ class Host:
         name = msg.get("provider") or "anthropic"
         task = (msg.get("task") or "").strip()
         cwd = os.path.abspath(os.path.expanduser(msg.get("cwd") or "~"))
+        from .tools.objects import resolve_request
+        direct = name != "demo" and resolve_request(task)
         try:
-            provider = self._provider(msg)
-            strong = self._provider({**msg, "model": msg["cascade"]}) if msg.get("cascade") and name != "demo" else None
+            provider = self._provider({"provider": "native"} if direct else msg)
+            strong = self._provider({**msg, "model": msg["cascade"]}) if msg.get("cascade") and name != "demo" and not direct else None
         except ValueError as e:
             self.send("error", message=str(e), provider=name)
             return
