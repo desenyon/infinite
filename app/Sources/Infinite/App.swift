@@ -406,7 +406,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func handleLaunchArguments() {
         let args = CommandLine.arguments
-        if args.contains("--accessibility") { Permissions.requestAccessibility() }
+        if args.contains("--accessibility") {
+            Permissions.requestAccessibility()
+            Task {
+                for _ in 0..<120 {
+                    let granted = AXIsProcessTrusted()
+                    if granted {
+                        workspace.sessions.forEach { $0.model.refreshPermissions() }
+                        print("Infinite Accessibility granted")
+                        fflush(stdout)
+                        return
+                    }
+                    try? await Task.sleep(for: .seconds(1))
+                }
+                print("Infinite Accessibility still pending")
+                fflush(stdout)
+            }
+        }
         if args.contains("--notch") { notch.expand() }
         if let i = args.firstIndex(of: "--provider"), i + 1 < args.count { model.provider = args[i + 1] }
         if let i = args.firstIndex(of: "--pace"), i + 1 < args.count { model.demoPace = Double(args[i + 1]) }
@@ -417,7 +433,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.model.draft = task == "demo" ? "" : task
                 if task == "demo" { self?.model.provider = "demo" }
                 self?.model.submit()
-                if let j = args.firstIndex(of: "--follow"), j + 1 < args.count { if let self { self.followUp(args[j + 1], session: self.active) } }
+                if let self, let j = args.firstIndex(of: "--follow"), j + 1 < args.count {
+                    self.followUp(args[j + 1], session: self.active)
+                }
                 if args.contains("--hud") {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self?.panel.hide() }
                 }

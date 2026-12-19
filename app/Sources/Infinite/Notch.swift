@@ -98,7 +98,8 @@ final class NotchController {
     func minimize() {
         guard let session = picker else { return }
         let targets = choices.filter { marked.contains($0.id) }
-        guard !targets.isEmpty, !session.model.needsUser, !workspace.sessions.contains(where: { $0.shelf.busy }) else { return }
+        guard !targets.isEmpty, !session.model.needsUser,
+              !workspace.sessions.contains(where: { $0.shelf.busy }) else { return }
         session.shelf.change(targets)
         collapse()
     }

@@ -20,14 +20,24 @@ struct ShelfItem: Identifiable {
         }.sorted { ($0.localizedName ?? "") < ($1.localizedName ?? "") }
     }
 
+    // NSRunningApplication refreshes cached state on the main run loop.
+    private static func onMain<T>(_ body: () -> T) -> T {
+        if Thread.isMainThread { return body() }
+        return DispatchQueue.main.sync(execute: body)
+    }
+
     static func application(_ app: NSRunningApplication) -> Self {
         Self(pid: app.processIdentifier, app: app.localizedName ?? "App", name: "All windows", icon: app.icon,
              position: {
-                 if app.isTerminated { return .gone }
-                 return app.isHidden ? .parked : .visible
+                 onMain {
+                     if app.isTerminated { return .gone }
+                     return app.isHidden ? .parked : .visible
+                 }
              }, move: { hidden in
-                 guard !app.isTerminated else { return false }
-                 return hidden ? app.hide() : app.unhide()
+                 onMain {
+                     guard !app.isTerminated else { return false }
+                     return hidden ? app.hide() : app.unhide()
+                 }
              })
     }
 
@@ -89,12 +99,12 @@ final class WindowShelf {
             }
             let sent = item.move(parking)
             var after = item.position()
-            for _ in 0..<5 where sent && after == before {
+            for _ in 0..<12 where after == before {
                 Thread.sleep(forTimeInterval: 0.04)
                 after = item.position()
             }
             if after == .gone { continue }
-            if after == .parked || (after == .unknown && (sent || !parking)) { kept.append(item) }
+            if after == .parked || (after == .unknown && (sent || !parking)) || (parking && sent) { kept.append(item) }
             if after != (parking ? .parked : .visible) { failures += 1 }
         }
         return (kept, failures)
