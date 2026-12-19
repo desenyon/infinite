@@ -246,6 +246,7 @@ def _clip_set(a: Action, ctx: Context) -> Result:
 
 def toolset() -> Toolset:
     from .chrome import open_profile, PROFILE
+    from .launch import open_app
     from .navigation import browse
 
     return Toolset(
@@ -253,6 +254,7 @@ def toolset() -> Toolset:
         summary="scriptable apps as APIs: dictionaries, AppleScript/JXA, Shortcuts, clipboard",
         check=_check,
         tools=[
+            Tool("launch", "launch BUNDLE_ID", "open one supported Mac app", open_app),
             Tool("browse", "browse news|web 'QUERY'", "review a search in the default browser", browse),
             Tool("chrome open", "chrome open " + PROFILE, "open your LinkedIn profile in Chrome", open_profile),
             Tool("sdef", "sdef APP [FILTER] [--full]", "an app's scripting dictionary, compact", _sdef, observe=True),
