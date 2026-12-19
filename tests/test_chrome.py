@@ -29,13 +29,15 @@ def reg(tmp_path, monkeypatch):
 
 def test_self_profile_only():
     for phrase in (TASK, "Open Google Chrome, and then find my Linked In profile!",
+                   "Open Chrome and open my LinkedIn", ", I want you to open Chrome and find my LinkedIn.",
                    "Could you please open up Chrome and go to my LinkedIn page?",
                    "Look up my LinkedIn in Chrome", "In Chrome, show me my LinkedIn.",
                    "Open Chrome. And find my Linked-In.",
                    "Launch Chrome and pull up my LinkedIn profile, please."):
         route = resolve_request(phrase)
         assert route and route.raw == "chrome open https://www.linkedin.com/in/me/"
-    for phrase in ("Open Chrome", "Find my LinkedIn", "Search LinkedIn in Chrome",
+    assert chrome.profile_request("open chrome") is None
+    for phrase in ("Find my LinkedIn", "Search LinkedIn in Chrome",
                    "Open Chrome and find my LinkedIn connections", "Open Chrome and find her LinkedIn",
                    "Open Chrome and find my LinkedIn and message someone", "Open my LinkedIn in Safari",
                    "Open my LinkedIn in Chrome.\nThen copy my URL", "Don't open my LinkedIn in Chrome",
@@ -94,14 +96,17 @@ def test_never_open_unreviewed_target(reg):
 
 def test_revoke_after_approval_and_missing_chrome(reg, monkeypatch):
     action = resolve_request(TASK)
+    cancelled = False
+    reg.ctx.cancelled = lambda: cancelled
 
     def stop(*_):
-        reg.ctx.cancelled = lambda: True
+        nonlocal cancelled
+        cancelled = True
         return True
 
     reg.ctx.review = stop
     assert reg.execute(action).denied
-    reg.ctx.cancelled = lambda: False
+    cancelled = False
     reg.ctx.review = lambda *_: pytest.fail("unexpected review")
     monkeypatch.setattr(script, "app_path", lambda _: None)
     assert "not installed" in reg.execute(action).text

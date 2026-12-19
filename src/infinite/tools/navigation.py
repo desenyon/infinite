@@ -26,9 +26,11 @@ _SEARCH = re.compile(
 # Disallow sentence boundaries, URLs, control characters and follow-on work.
 # Ambiguous requests stay on the normal reasoning path.
 _CLAUSE = re.compile(
-    r"\b(?:then|also|afterwards|next|and (?:please |can you |could you )?"
-    r"(?:open|search|go|find|show|tell|give|read|send|write|save|copy|share|email|post|download|click|"
-    r"compare|explain|summari[sz]e|report|analy[sz]e|list|rank|choose|pick|check|see|take|pull|follow)|"
+    r"\b(?:then|also|afterwards|but|(?:and|or|to) (?:please |can you |could you )?"
+    r"(?:open|search|go|find|show|tell|give|read|get|send|write|save|copy|share|email|post|download|click|"
+    r"compare|explain|summari[sz]e|report|analy[sz]e|list|rank|choose|pick|check|see|take|pull|follow|"
+    r"delete|move|buy|extract|forward|print|notify|research|use|do|call|create|start|launch|translate|"
+    r"make|evaluate|generate|provide|collect|gather|locate|bring)|"
     r"(?:in|using|on) (?:my )?(?:google chrome|chrome|safari|firefox|edge|brave|aside|a new tab))\b", re.I
 )
 
@@ -53,7 +55,8 @@ def resolve_navigation(task: str) -> Action | None:
     command = phrasing[1]
     if "chrome" in command.casefold():
         from .chrome import profile_request
-        return profile_request(command.casefold())
+        if profile := profile_request(command.casefold()):
+            return profile
     search = _SEARCH.fullmatch(command)
     if search and _valid(search["query"]):
         return _action("news" if search["news"] else "web", search["query"])
@@ -80,8 +83,9 @@ def browse(a: Action, ctx: Context) -> Result:
     name, base = _DESTINATIONS[kind]
     url = base + quote(query, safe="")
     review = f"Open {name} in your default browser\nSearch for “{query}”\n{url}"
-    if ctx.policy and any((ctx.policy.verdict(text) or ("",))[0] == "deny"
-                          for text in (review, url, "web open " + url)):
+    rules = {verdict[0] for text in (review, url, "web open " + url)
+             if ctx.policy and (verdict := ctx.policy.verdict(text))}
+    if "deny" in rules:
         return Result("Search denied by policy.", ok=False, denied=True)
     browser = _browser(url)
     if not browser:
@@ -91,12 +95,14 @@ def browse(a: Action, ctx: Context) -> Result:
     ctx.app_guard(bundle)
     if bundle == "com.google.Chrome":
         ctx.app_guard("Chrome")
-    ctx.require_review(review, "foreground")
+    if "confirm" in rules:
+        ctx.policy_review = True  # navigation context is scoped to this operation
+    ctx.review_navigation(review)
     if browser != _browser(url):
         return Result("Your default browser changed. Review the search again.", ok=False, denied=True)
     ctx.signal("route", route=name, operation="open search", foreground=True)
-    if ctx.cancelled():
-        return Result("Cancelled.", ok=False)
+    if ctx.cancelled() or not ctx.desktop_available():
+        return Result("Desktop no longer available.", ok=False, denied=True)
     # Bind the operation to the reviewed application, even if the default
     # changes again. Launch Services acknowledges handoff, not page load.
     result = subprocess.run(["/usr/bin/open", "-a", path, url], env=child_env(), capture_output=True, timeout=8)

@@ -41,12 +41,17 @@ tell application id "{BUNDLE}"
     set targetTab to make new tab at end of tabs of targetWindow with properties {{URL:"{PROFILE}"}}
     set targetID to id of targetTab
     activate
+    set previousURL to ""
     repeat 100 times
         if id of targetTab is not targetID then return "changed"
         set destination to URL of targetTab
         if destination starts with "https://www.linkedin.com/" and destination does not start with "{PROFILE}" then
+            -- A stable self-profile redirect is sufficient for navigation.
+            -- Secondary resources can keep Chrome loading for many seconds.
+            if destination is previousURL and destination ends with "?isSelfProfile=true" then return destination
             if not (loading of targetTab) and (URL of targetTab is destination) then return destination
         end if
+        set previousURL to destination
         delay 0.08
     end repeat
     return "timeout"
@@ -60,7 +65,7 @@ def _navigate(ctx: Context) -> str:
     with subprocess.Popen(["/usr/bin/osascript", "-e", _PROGRAM], env=child_env(), text=True,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
         deadline = time.monotonic() + 35
-        while not ctx.cancelled() and time.monotonic() < deadline:
+        while not ctx.cancelled() and ctx.desktop_available() and time.monotonic() < deadline:
             try:
                 out, error = proc.communicate(timeout=0.1)
             except subprocess.TimeoutExpired:
@@ -104,10 +109,10 @@ def open_profile(a: Action, ctx: Context) -> Result:
         ctx.app_guard(name)
     if not app_path(BUNDLE):
         return Result("Google Chrome is not installed on this Mac.", ok=False)
-    ctx.require_review(COMMAND, "foreground")
+    ctx.review_navigation(COMMAND)
     ctx.signal("route", route="Google Chrome", operation="open profile", foreground=True)
-    if ctx.cancelled():
-        return Result("Cancelled.", ok=False)
+    if ctx.cancelled() or not ctx.desktop_available():
+        return Result("Desktop no longer available.", ok=False, denied=True)
     result = _outcome(_navigate(ctx))
     result.replay = ""
     if result.verified:
