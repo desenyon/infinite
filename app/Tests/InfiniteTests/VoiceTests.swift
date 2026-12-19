@@ -215,8 +215,37 @@ func localAudioReplay() async throws {
     #expect(automatic.quietTime(for: "", final: true) == nil)
     #expect(automatic.quietTime(for: "show my notes and…", final: true) == .milliseconds(4500))
     #expect(automatic.quietTime(for: "read my notes", final: true) == .milliseconds(1650))
-    #expect(automatic.quietTime(for: "read my notes", final: false) == .seconds(3))
+    #expect(automatic.quietTime(for: "read my notes", final: false) == .milliseconds(1950))
+    #expect(automatic.quietTime(for: "Show me my sessions", final: false) == .milliseconds(700))
+    #expect(automatic.quietTime(for: "open chrome and find my LinkedIn", final: false) == .milliseconds(1100))
+    for tail in ["and", "and find", "and find my", "and search for"] {
+        #expect(automatic.quietTime(for: "open chrome " + tail, final: false) == .seconds(4.5))
+    }
+    #expect(Voice.Endpoint.pause.quietTime(for: "show me my sessions", final: false) == .seconds(4))
+    #expect(Voice.Endpoint.explicit.quietTime(for: "show me my sessions", final: false) == nil)
     #expect(Voice.Endpoint.explicit.quietTime(for: "read my notes", final: true) == nil)
+}
+
+@MainActor @Test func earlyFlushRequiresMatchingFinal() async throws {
+    let suite = UUID().uuidString
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    var input = SampleInput()
+    let voice = Voice(defaults: prefs) { input = SampleInput(); return input }
+    defer { voice.shutdown() }
+    var output = [SpokenAction]()
+    voice.onCommand = { _, text in output.append(SpokenAction(text)) }
+    voice.setEnabled(true)
+    for final in ["Hey Infinite, show me my sessions from yesterday", "Hey Infinite, show my sessions."] {
+        for _ in 0..<100 where voice.preparing { await Task.yield() }
+        input.segment("Hey Infinite, show me my sessions", false)
+        for _ in 0..<30 where !voice.finishing { try await Task.sleep(for: .milliseconds(50)) }
+        try #require(voice.finishing && output.isEmpty)
+        let current = input
+        current.segment(final, true)
+        current.ended(nil)
+    }
+    #expect(output == [.sessions])
 }
 
 @MainActor @Test func automaticInterruptions() async throws {

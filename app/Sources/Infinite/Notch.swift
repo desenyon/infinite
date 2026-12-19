@@ -21,6 +21,7 @@ final class NotchController {
     private(set) var pinned = false
     private(set) var hidden = false
     var actualTabFrame: CGRect { tab.frame }
+    var actualDrawerFrame: CGRect { panel.frame }
     @ObservationIgnored private let floating = HUDPanel()
     @ObservationIgnored private var outside: Any?
     @ObservationIgnored private var displayTimer: Timer?
@@ -141,14 +142,26 @@ final class NotchController {
             return "Listening…"
         }
         let current = workspace.selected
+        let task = current.model
+        if task.profileApproval != nil { return "Open your LinkedIn profile in Chrome?" }
+        if task.lastWasVoice, !task.approvals.isEmpty { return "Review this action to continue" }
+        if task.lastWasVoice, let question = task.question, !question.isEmpty { return preview(question) }
         if current.awaiting { return current.activity }
         if current.model.isRunning { return current.model.runTask.isEmpty ? "Working…" : current.model.runTask }
         if workspace.waiting > 0 { return "\(workspace.waiting) waiting" }
         if workspace.running > 0 { return "\(workspace.running) working" }
         if workspace.parked > 0 { return "\(workspace.parked) tucked away" }
-        if current.model.phase == .finished { return current.activity }
+        if task.phase == .finished {
+            if task.lastWasVoice, !task.answer.isEmpty { return preview(task.answer) }
+            return current.activity
+        }
         if voice.preparing { return "Starting…" }
         return workspace.sessions.count == 1 ? "Infinite" : current.label
+    }
+
+    private func preview(_ value: String) -> String {
+        let head = String(value.prefix(180)).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return value.dropFirst(180).isEmpty ? head : head + "…"
     }
 
     static let tabSize = CGSize(width: 164, height: 30)
@@ -183,8 +196,12 @@ final class NotchController {
     }
 
     private var controls: Int {
-        if voice.notice != nil { return 1 }
-        if !voice.visible { return workspace.selected.model.isRunning ? 1 : 0 }
+        if voice.notice != nil { return voice.separateTask == nil ? 1 : 2 }
+        if !voice.visible {
+            let session = workspace.selected
+            if session.awaiting { return session.model.isRunning ? 2 : 1 }
+            return session.model.isRunning || session.model.phase == .finished ? 1 : 0
+        }
         if voice.preparing || voice.finishing { return 1 }
         return !workspace.selected.model.isRunning && !voice.text.isEmpty && voice.mode != .dictate ? 3 : 2
     }
@@ -221,8 +238,10 @@ final class NotchController {
             if floating.isVisible { floating.orderOut(nil) }
             return
         }
+        let task = workspace.selected.model
+        let preview = task.lastWasVoice && (task.needsUser || task.phase == .finished)
         let layout = CompanionLayout(title: summary, controls: controls,
-            transcript: voice.visible, available: area.width - 32)
+            transcript: voice.visible || preview, available: area.width - 32, keepTail: voice.active)
         label = layout
         let next = CGSize(width: max(82, layout.width + 12), height: layout.height + 62)
         if next != floatingSize { floatingSize = next }
@@ -304,7 +323,7 @@ final class NotchController {
         if let outside { NSEvent.removeMonitor(outside); self.outside = nil }
     }
 
-    func pick(_ session: InfiniteSession, windows: Bool) {
+    func pick(_ session: InfiniteSession, windows: Bool, candidates: [NSRunningApplication]? = nil) {
         generation += 1
         let request = generation
         session.model.refreshPermissions()
@@ -313,7 +332,7 @@ final class NotchController {
         marked = []
         choices = []
         position()
-        let apps = ShelfItem.apps().filter { app in
+        let apps = (candidates ?? ShelfItem.apps()).filter { app in
             !workspace.sessions.contains { $0.shelf.overlaps([app.processIdentifier]) }
         }
         loading = self.windows
@@ -348,7 +367,7 @@ struct FloatingView: View {
     var body: some View {
         let v = notch.voice
         let session = group.selected
-        let moving = notch.label != nil && (v.active || group.running > 0 || hover.wrappedValue)
+        let moving = notch.label != nil && (v.active || group.running > group.waiting || hover.wrappedValue)
         return VStack(spacing: 8) {
             Astra(active: moving, level: v.level)
                 .frame(width: 80, height: 46)
@@ -361,7 +380,8 @@ struct FloatingView: View {
                     .onEnded { _ in notch.drag(to: NSEvent.mouseLocation, ended: true) }
                     .exclusively(before: TapGesture().onEnded { activate() }))
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel(v.active ? "Finish speaking" : "Talk to Infinite")
+                .accessibilityLabel(v.active ? "Finish speaking" : v.notice != nil ? "Dismiss" :
+                                    session.awaiting || session.model.phase == .finished ? "Show details" : "Talk to Infinite")
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction { activate() }
                 .help("Click to talk · Drag to move")
@@ -369,6 +389,10 @@ struct FloatingView: View {
                 FloatingLabel(title: notch.summary, layout: layout) {
                     if v.notice != nil {
                         CompactAction(icon: "xmark", title: "Dismiss", perform: v.dismissNotice)
+                        if v.separateTask != nil {
+                            CompactAction(icon: "plus", title: "Start in a new Infinite", primary: true,
+                                          perform: v.startSeparateTask)
+                        }
                     } else if v.visible {
                         CompactAction(icon: "xmark", title: "Cancel", perform: v.cancel)
                         if !v.finishing && !v.preparing {
@@ -378,8 +402,22 @@ struct FloatingView: View {
                             CompactAction(icon: "arrow.up", title: v.mode == .dictate ? "Insert" : "Send now",
                                           primary: true, perform: v.finish)
                         }
-                    } else if session.model.isRunning {
-                        CompactAction(icon: "stop.fill", title: "Stop task", perform: session.model.stop)
+                    } else if let approval = session.model.profileApproval {
+                        let run = session.model.runID
+                        CompactAction(icon: "xmark", title: "Decline") {
+                            session.model.decideProfile(approval, run: run, allow: false)
+                        }
+                        CompactAction(icon: "checkmark", title: "Open LinkedIn in Chrome", primary: true) {
+                            session.model.decideProfile(approval, run: run, allow: true)
+                        }
+                    } else {
+                        if session.model.isRunning {
+                            CompactAction(icon: "stop.fill", title: "Stop task", perform: session.model.stop)
+                        }
+                        if session.awaiting || session.model.phase == .finished {
+                            CompactAction(icon: "arrow.up.right", title: session.awaiting ? "Review" : "Show result",
+                                          primary: session.awaiting) { notch.open(session) }
+                        }
                     }
                 }
                 .transition(.opacity)
@@ -391,10 +429,7 @@ struct FloatingView: View {
         .onChange(of: notch.summary) { notch.position() }
         .onChange(of: v.finishing) { notch.position() }
         .onChange(of: session.model.isRunning) { notch.position() }
-        .onChange(of: session.model.phase) {
-            if session.model.phase == .finished { notch.showResult() }
-            else { notch.position() }
-        }
+        .onChange(of: session.model.phase) { notch.position() }
     }
 
     private func activate() {
@@ -513,7 +548,15 @@ struct NotchView: View {
             .disabled(group.selected.model.listening)
             .accessibilityLabel("\(session.label), \(session.activity), \(m.runTask)")
             .accessibilityAddTraits(selected ? .isSelected : [])
-            if !shelf.parked.isEmpty {
+            if let name = shelf.stagedAppName, shelf.parked.isEmpty {
+                Button { shelf.bringForward() } label: {
+                    Label("Show", systemImage: "macwindow.on.rectangle")
+                        .font(.system(size: 11.5, weight: .medium)).padding(.horizontal, 8)
+                        .frame(height: 28).background(.white.opacity(0.09), in: Capsule())
+                }.disabled(shelf.busy || group.selected.model.listening)
+                    .accessibilityLabel("Show \(name) in Stage Manager")
+                    .help("Bring \(name) to the front")
+            } else if !shelf.parked.isEmpty {
                 Button {
                     if session !== group.selected { group.select(session) }
                     shelf.change()
@@ -560,7 +603,7 @@ struct NotchView: View {
                     Button("Enable Accessibility") { Permissions.requestAccessibility() }.foregroundStyle(tint)
                 }
             }.frame(height: 34)
-            Text(notch.windows ? "Choose individual windows to minimize." : "Hide all windows of each selected app.")
+            Text(notch.windows ? "Select windows from any display." : "Hide entire apps. Stage Manager controls where they return.")
                 .foregroundStyle(Theme.dim).frame(maxWidth: .infinity, alignment: .leading)
             ScrollView {
                 VStack(spacing: 2) {
@@ -571,7 +614,13 @@ struct NotchView: View {
                             HStack(spacing: 10) {
                                 if let image = item.icon { Image(nsImage: image).resizable().frame(width: 25, height: 25) }
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.app).fontWeight(.medium)
+                                    HStack(spacing: 6) {
+                                        Text(item.app).fontWeight(.medium).lineLimit(1)
+                                        if let display = item.displayName {
+                                            Text(display).font(.system(size: 11)).foregroundStyle(Theme.dim)
+                                                .lineLimit(1).truncationMode(.middle)
+                                        }
+                                    }
                                     if notch.windows {
                                         Text(item.name).font(.system(size: 11)).foregroundStyle(Theme.dim).lineLimit(1)
                                     }

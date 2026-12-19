@@ -1,6 +1,23 @@
 import Foundation
 import Observation
 
+/// Short opt-in timing trace. No audio, transcript, application names or answers.
+enum VoiceTiming {
+    enum Event: String {
+        case armed, listening, flush, finalized, missed, local, submitted, busy
+        case approval, question, action, result, failure
+    }
+    private static let until: ContinuousClock.Instant? = CommandLine.arguments.contains("--voice-timing")
+        ? .now.advanced(by: .seconds(1200)) : nil
+
+    static func mark(_ event: Event, silence: Duration? = nil) {
+        guard let until, ContinuousClock.now < until else { return }
+        let delay = silence.map { " quiet=\($0)" } ?? ""
+        print("VOICE \(Date().timeIntervalSince1970) \(event.rawValue)\(delay)")
+        fflush(stdout)
+    }
+}
+
 /// A volatile hypothesis replaces, never appends to, its previous revision.
 /// Keep no pre-wake transcript, even for a long-running stream.
 struct VoiceGate {
@@ -126,6 +143,9 @@ final class Voice {
 
         /// The recognizer can mark a segment final in the middle of a
         /// sentence. Give connecting words and fillers extra thinking time.
+        static let previewQuiet = Duration.milliseconds(700)
+        static let navigationQuiet = Duration.milliseconds(1100)
+
         func quietTime(for transcript: String, final: Bool) -> Duration? {
             let words = transcript.lowercased().split { !$0.isLetter && !$0.isNumber }
             guard let last = words.last, self != .explicit else { return nil }
@@ -133,12 +153,27 @@ final class Voice {
             switch last {
             case "and", "then", "or", "but", "with", "the", "a", "an", "from", "on",
                  "for", "of", "at", "if", "to", "into", "about", "uh", "um", "also", "so",
-                 "because", "while", "until", "unless", "without", "between", "before", "after", "except":
+                 "because", "while", "until", "unless", "without", "between", "before", "after", "except",
+                 "my", "your", "our", "their", "find", "show", "search", "open", "using", "called":
                 return .seconds(4.5)
             default:
                 if transcript.last == "," || transcript.last == "…" || transcript.hasSuffix("...")
                     || transcript.last == ":" || transcript.last == "—" { return .seconds(3.5) }
-                if !final { return .seconds(3) }
+                // Local navigation is reversible. Flush a stable hypothesis
+                // early, then require the same intent in the decoder final.
+                if !final {
+                    switch SpokenAction(transcript) {
+                    case .sessions, .compress: return Self.previewQuiet
+                    default: break
+                    }
+                }
+                // A complete navigation request with a target, e.g. "open
+                // [browser] and find [item]". Preserve pauses at "and find my".
+                if words.first == "open", let i = words.lastIndex(of: "and"),
+                   words.count > i + 2, ["find", "open", "show"].contains(words[i + 1]) {
+                    return Self.navigationQuiet
+                }
+                if !final { return .milliseconds((3...5).contains(words.count) ? 1950 : 2450) }
                 // A longer request is more likely to have another clause.
                 return .milliseconds((3...5).contains(words.count) ? 1650 : 2450)
             }
@@ -167,6 +202,7 @@ final class Voice {
     private(set) var level = 0.0
     private(set) var mode: Mode = .wake
     private(set) var notice: String?
+    private(set) var separateTask: (() -> Void)?
     var visible: Bool { active || notice != nil || (preparing && mode != .wake) }
 
     @ObservationIgnored var onChange: () -> Void = {}
@@ -194,6 +230,7 @@ final class Voice {
     @ObservationIgnored private var dismissal: Task<Void, Never>?
     @ObservationIgnored private var lastSound = ContinuousClock.now
     @ObservationIgnored private var lastRevision = ContinuousClock.now
+    @ObservationIgnored private var expectedControl: SpokenAction?
 
     func resume() {
         if defaults.bool(forKey: "handsFree") { setEnabled(true) }
@@ -242,6 +279,7 @@ final class Voice {
                 self.preparing = false
                 if mode == .wake && !self.active {
                     self.armed = true
+                    VoiceTiming.mark(.armed)
                     self.armedSince = .now
                     self.defaults.set(true, forKey: "handsFree")
                 } else if mode != .wake { self.capture() }
@@ -255,6 +293,7 @@ final class Voice {
 
     private func capture() {
         notice = nil
+        separateTask = nil
         dismissal?.cancel()
         active = true
         armed = false
@@ -268,6 +307,7 @@ final class Voice {
             }
         }
         failures = 0
+        VoiceTiming.mark(.listening)
         onCapture(true)
         onChange()
     }
@@ -314,16 +354,23 @@ final class Voice {
             }
         }
         guard let quiet = endpoint.quietTime(for: text, final: final) else { return }
+        let local = quiet == Endpoint.previewQuiet
+        let stability: Duration = local ? .milliseconds(250)
+            : quiet == Endpoint.navigationQuiet ? .milliseconds(450) : .milliseconds(850)
         silence = Task { [weak self] in
             // Leave time for a subsequent segment even if the decoder lagged.
-            try? await Task.sleep(for: .milliseconds(final ? 360 : 650))
+            try? await Task.sleep(for: min(stability, .milliseconds(final ? 360 : 650)))
             guard !Task.isCancelled, let self else { return }
             while !Task.isCancelled {
                 // Give low-level speech a short stability window without
                 // restarting the whole silence interval for decoder latency.
                 let remaining = max(quiet - self.lastSound.duration(to: .now),
-                                    .milliseconds(850) - self.lastRevision.duration(to: .now))
-                if remaining <= .zero { self.finish(); return }
+                                    stability - self.lastRevision.duration(to: .now))
+                if remaining <= .zero {
+                    if local { self.expectedControl = SpokenAction(self.text) }
+                    self.finish()
+                    return
+                }
                 try? await Task.sleep(for: remaining)
             }
         }
@@ -339,6 +386,7 @@ final class Voice {
         if preparing { cancel(); return }
         guard active, !finishing else { return }
         finishing = true
+        VoiceTiming.mark(.flush, silence: lastSound.duration(to: .now))
         silence?.cancel()
         deadline?.cancel()
         deadline = Task { [weak self] in
@@ -352,6 +400,7 @@ final class Voice {
         if let error { fail(error); return }
         guard active, finishing || mode == .dictate else { fail(SpeechFailure.stream); return }
         if gate.unresolved {
+            VoiceTiming.mark(.missed)
             cancel()
             show("I missed the end. Please try again.")
             return
@@ -361,8 +410,14 @@ final class Voice {
         if let value = command, mode == .wake || mode == .speak {
             command = gate.latestControl == .send ? gate.beforeControl : (Self.removingSendPhrase(value) ?? value)
         }
+        VoiceTiming.mark(.finalized)
+        let expected = expectedControl
         reset()
         if enabled { begin(.wake) }
+        if let expected, command.map(SpokenAction.init) != expected {
+            show("I heard a correction. Please try again.")
+            return
+        }
         if let command, !command.isEmpty { onCommand(mode, command) }
     }
 
@@ -377,6 +432,7 @@ final class Voice {
     }
 
     private func fail(_ error: Error) {
+        VoiceTiming.mark(.failure)
         let interrupted = (error as? SpeechFailure) == .stream || (error as? SpeechFailure) == .format
         // A successful, stable reconnect earns a fresh budget. Separate input
         // changes over the day shouldn't consume one lifetime retry counter.
@@ -395,23 +451,37 @@ final class Voice {
         show(error.localizedDescription)
     }
 
-    func show(_ message: String) {
+    func offerSeparateTask(_ task: String, start: @escaping () -> Void) {
+        show("Busy. Start in a new Infinite?\n" + String(task.prefix(120)), start: start)
+    }
+
+    func startSeparateTask() {
+        let run = separateTask
+        dismissNotice()
+        run?()
+    }
+
+    func show(_ message: String, start: (() -> Void)? = nil) {
         dismissal?.cancel()
+        separateTask = start
         notice = message
         onChange()
+        let timeout = start == nil ? 6 : 15
         dismissal = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(6))
+            try? await Task.sleep(for: .seconds(timeout))
             if !Task.isCancelled { self?.dismissNotice() }
         }
     }
 
     func dismissNotice() {
+        separateTask = nil
         notice = nil
         onChange()
     }
 
     private func reset() {
         editing = false
+        expectedControl = nil
         armedSince = nil
         noiseFloor = 0
         retry?.cancel()
@@ -429,6 +499,7 @@ final class Voice {
         finishing = false
         text = ""
         level = 0
+        separateTask = nil
         notice = nil
         onChange()
     }

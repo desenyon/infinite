@@ -106,6 +106,17 @@ import AppKit
                 try await Task.sleep(for: .milliseconds(20))
             }
             print(hide ? "Hide" : "Unhide", start.duration(to: .now), "stored", shelf.parked.count, shelf.warning)
+            if ordinary && !hide && shelf.stagedAppName != nil {
+                // Only our disposable children are in this shelf. Simulate the
+                // explicit Show button if Stage Manager kept a strip thumbnail.
+                let clicked = ContinuousClock.now
+                shelf.bringForward()
+                for _ in 0..<80 {
+                    if frames() == before { break }
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                print("Show", clicked.duration(to: .now), "restored", frames() == before, shelf.warning)
+            }
             guard shelf.warning.isEmpty, apps.allSatisfy({ $0.isHidden == hide }),
                   shelf.parked.count == (hide ? screens.count : 0), frames() == (hide ? [:] : before) else {
                 print("Frame mismatch", before, frames() as Any, apps.map(\.isHidden))

@@ -187,6 +187,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             default: break
             }
             session.model.apply(m)
+            if session.model.lastWasVoice {
+                switch m.str("type") {
+                case "approval": VoiceTiming.mark(.approval)
+                case "ask": VoiceTiming.mark(.question)
+                case "action": VoiceTiming.mark(.action)
+                case "finish": VoiceTiming.mark(.result)
+                case "error": VoiceTiming.mark(.failure)
+                default: break
+                }
+            }
         }
         session.host.onExit = { [weak self, weak session] code, err in
             if let session { self?.hostExited(session, code, err) }
@@ -194,6 +204,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.onRunStart = { [weak session] in
             if UserDefaults.standard.bool(forKey: "keepPanel") { session?.panel.yieldFocus() }
             else { session?.panel.dismiss() }
+        }
+        model.onFinish = { [weak self, weak session] in
+            guard let self, let session, self.active === session else { return }
+            self.notch.showResult()
         }
         model.onAttention = { [weak session] in
             guard let session, session.panel.isVisible else { return }
@@ -370,13 +384,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if mode == .edit { self.open(self.active) }
                 return
             }
-            self.perform(SpokenAction(text))
+            let action = SpokenAction(text)
+            self.perform(action)
+            if case .request = action { return }
+            VoiceTiming.mark(.local)
         }
     }
 
     private func toggleVoice() {
         if voice.active { voice.finish() }
         else if !model.isRunning { voice.begin(.dictate) }
+    }
+
+    /// Opening a second session always needs an explicit click. Keep the
+    /// original voice policy and never reinterpret speech as a typed command.
+    private func startSeparateTask(_ text: String) {
+        guard !voice.active, voiceOwner == nil else { return }
+        let session = makeSession()
+        workspace.select(session)
+        notch.collapse()
+        Task { [weak self, weak session] in
+            for _ in 0..<60 {
+                guard let self, let session, !session.closed, self.active === session,
+                      !self.quitting, !session.model.isRunning, !session.model.listening else { return }
+                if session.model.hostState == .ready { self.perform(.request(text)); return }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            self?.voice.show("Couldn’t start a new Infinite. Check Settings.")
+        }
     }
 
     private func perform(_ action: SpokenAction) {
@@ -408,7 +443,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .settings: settings.show()
         case .request(let task):
             guard !model.isRunning else {
-                voice.show("\(active.label) is busy. Say “Hey Infinite, new Infinite”.")
+                VoiceTiming.mark(.busy)
+                voice.offerSeparateTask(task) { [weak self] in
+                    self?.startSeparateTask(task)
+                }
                 return
             }
             guard model.hostState == .ready, model.selectedProvider != nil else {
@@ -417,6 +455,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             model.submit(spoken: task)
             if let error = model.error { voice.show(error) }
+            else if model.isRunning { VoiceTiming.mark(.submitted) }
         }
     }
 
@@ -440,6 +479,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func handleLaunchArguments() {
         let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--check-displays"), i + 1 < args.count {
+            let token = args[i + 1]
+            Task { await DisplayCheck.run(notch: self.notch, token: token) }
+        }
         if args.contains("--permission-status") {
             Task {
                 try? await Task.sleep(for: .seconds(2))

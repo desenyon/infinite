@@ -68,11 +68,11 @@ func clockedSpeech() async throws {
     let suite = UUID().uuidString
     let prefs = try #require(UserDefaults(suiteName: suite))
     defer { prefs.removePersistentDomain(forName: suite) }
-    for name in ["continuous", "natural", "paused", "ambient", "automatic", "quick", "thinking"] {
+    for name in ["continuous", "natural", "browser", "paused", "ambient", "automatic", "quick", "thinking"] {
         let file = name == "quick" ? "automatic" : name
         let input = FileInput(file: try AVAudioFile(forReading: folder.appendingPathComponent(file + ".aiff")))
         let voice = Voice(defaults: prefs) { input }
-        voice.recognition = name == "quick" || name == "natural" ? .dictation : .transcription
+        voice.recognition = ["quick", "natural", "browser"].contains(name) ? .dictation : .transcription
         voice.endpoint = name == "thinking" ? .explicit : .automatic
         defer { voice.shutdown() }
         var wake: Duration?
@@ -87,7 +87,15 @@ func clockedSpeech() async throws {
         print("Clocked", name, "wake", String(describing: wake), "command", commands,
               "endpoint", String(describing: input.started?.duration(to: input.stopped ?? .now)))
         #expect(wake != nil)
-        if name == "thinking" || file == "automatic" {
+        if name == "browser" {
+            // Only verify the spoken command. Never launch Chrome in the automated suite.
+            guard case .request(let request) = commands.first else {
+                Issue.record("Missing browser request")
+                continue
+            }
+            #expect(commands.count == 1)
+            #expect(request.lowercased().filter(\.isLetter) == "openchromeandfindmylinkedin")
+        } else if name == "thinking" || file == "automatic" {
             guard case .request(let task) = commands.first else {
                 Issue.record("Expected a complete, single request")
                 continue

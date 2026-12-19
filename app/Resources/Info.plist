@@ -17,7 +17,7 @@
 	<key>NSSupportsAutomaticTermination</key><false/>
 	<key>NSMicrophoneUsageDescription</key><string>Use the microphone for voice commands and, if enabled, listen locally for “Hey Infinite”.</string>
 	<key>NSSpeechRecognitionUsageDescription</key><string>Transcribe spoken commands on this Mac. Only a submitted task goes to your selected provider.</string>
-	<key>NSAppleEventsUsageDescription</key><string>Infinite types and presses keys in apps you ask it to operate.</string>
+	<key>NSAppleEventsUsageDescription</key><string>Infinite controls apps you choose, including opening and checking a new Chrome tab, working with Notes, Reminders and Calendar, and typing when requested.</string>
 	<key>InfiniteBackend</key><string>__BACKEND__</string>
 </dict>
 </plist>

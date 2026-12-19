@@ -48,9 +48,11 @@ struct CompanionLayout {
     let height: CGFloat
     let textWidth: CGFloat
     let lines: Int
+    let keepTail: Bool
     static let font = NSFont.systemFont(ofSize: 13, weight: .medium)
 
-    init(title: String, controls: Int, transcript: Bool, available: CGFloat) {
+    init(title: String, controls: Int, transcript: Bool, available: CGFloat, keepTail: Bool = true) {
+        self.keepTail = keepTail
         let availableWidth = min(available, transcript ? 400 : 316)
         let padding = CGFloat(24 + controls * 30)
         let style: [NSAttributedString.Key: Any] = [.font: Self.font]
@@ -77,7 +79,7 @@ struct FloatingLabel<Actions: View>: View {
                 .font(Font(CompanionLayout.font))
                 .foregroundStyle(Color(hex: 0xF5F7FD))
                 .lineLimit(layout.lines)
-                .truncationMode(layout.lines == 1 ? .tail : .head)
+                .truncationMode(layout.lines == 1 || !layout.keepTail ? .tail : .head)
                 .frame(width: layout.textWidth, alignment: .leading)
                 .padding(.leading, 15)
             actions()

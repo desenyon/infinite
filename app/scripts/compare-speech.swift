@@ -59,7 +59,7 @@ if #available(macOS 26, *) {
             let analyzer = SpeechAnalyzer(modules: i == 0 ? [d] : [s])
             if i == 0 && CommandLine.arguments.contains("--hint") {
                 let context = AnalysisContext()
-                context.contextualStrings[.general] = ["pull request", "pull requests", "GitHub", "SwiftUI", "Xcode", "ChatGPT", "open the notch", "show my sessions", "new Infinite", "switch to Infinite", "pull out"]
+                context.contextualStrings[.general] = ["pull request", "pull requests", "GitHub", "SwiftUI", "Xcode", "ChatGPT", "open Chrome", "open the notch", "show my sessions", "show me my sessions", "new Infinite", "switch to Infinite", "pull out"]
                 try await analyzer.setContext(context)
             }
             let reader = Task {

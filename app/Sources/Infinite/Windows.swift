@@ -47,7 +47,7 @@ final class CommandPanel: NSPanel {
                    backing: .buffered, defer: false)
         isFloatingPanel = true
         level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue + 1)
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        collectionBehavior = [.canJoinAllSpaces, .canJoinAllApplications, .fullScreenAuxiliary]
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
@@ -190,7 +190,7 @@ class HUDPanel: NSPanel {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 440, height: 44),
                    styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: false)
         level = .statusBar
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        collectionBehavior = [.canJoinAllSpaces, .canJoinAllApplications, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
@@ -229,7 +229,7 @@ final class OverlayController {
             w.ignoresMouseEvents = true
             w.isReleasedWhenClosed = false
             w.sharingType = Capture.exclude ? .none : .readOnly
-            w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+            w.collectionBehavior = [.canJoinAllSpaces, .canJoinAllApplications, .fullScreenAuxiliary, .stationary, .ignoresCycle]
             let primaryHeight = NSScreen.screens.first?.frame.height ?? screen.frame.height
             // AX frames are top-left global; convert this screen's Cocoa frame to the same space.
             let topLeft = CGRect(x: screen.frame.minX, y: primaryHeight - screen.frame.maxY,

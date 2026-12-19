@@ -393,6 +393,20 @@ final class AppModel {
 
     func stop() { if isRunning { send(["type": "stop"]) } }
 
+    // Only this fixed native operation fits a complete, unambiguous
+    // approval on the voice surface. Everything else needs full review.
+    var profileApproval: Approval? {
+        guard isRunning, lastWasVoice, runProvider == "native", approvals.count == 1,
+              let a = approvals.first, a.reason == "foreground",
+              a.command == "chrome open https://www.linkedin.com/in/me/" else { return nil }
+        return a
+    }
+
+    func decideProfile(_ approval: Approval, run: String, allow: Bool) {
+        guard !listening, !run.isEmpty, runID == run, profileApproval == approval else { return }
+        approve(approval, allow)
+    }
+
     func approve(_ a: Approval, _ allow: Bool) {
         send(["type": "approve", "id": a.id, "allow": allow])
         approvals.removeAll { $0.id == a.id }
