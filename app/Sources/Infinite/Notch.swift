@@ -556,7 +556,8 @@ struct NotchView: View {
                 }.disabled(shelf.busy || group.selected.model.listening)
                     .accessibilityLabel("Show \(name) in Stage Manager")
                     .help("Bring \(name) to the front")
-            } else if !shelf.parked.isEmpty {
+            }
+            if !shelf.parked.isEmpty {
                 Button {
                     if session !== group.selected { group.select(session) }
                     shelf.change()
