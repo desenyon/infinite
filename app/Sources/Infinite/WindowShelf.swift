@@ -50,7 +50,11 @@ struct ShelfItem: Identifiable {
              position: { owner(app) }, move: { hidden in
                  onMain {
                      guard owner(app) == (hidden ? .visible : .parked) else { return false }
-                     return hidden ? app.hide() : app.unhide()
+                     // AppKit can return false while it schedules a successful
+                     // hide. Here true means dispatched. Only the subsequent
+                     // owner/state observation determines success.
+                     _ = hidden ? app.hide() : app.unhide()
+                     return true
                  }
              }, released: { app.isTerminated || !app.isHidden })
     }
