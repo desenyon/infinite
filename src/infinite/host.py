@@ -315,7 +315,7 @@ class Host:
 
         ctx = Context(cwd=cwd, result_budget=int(msg.get("result_budget", 1200)), approve=approve,
                       on_event=lambda event, data: self.send(event, **data), policy=policy,
-                      wait_for_desktop=self._wait_for_desktop,
+                      wait_for_desktop=self._wait_for_desktop, desktop_available=self.desktop.is_set,
                       allow_code=msg.get("allow_code") is True or msg.get("provider") == "demo",
                       allow_pointer=msg.get("allow_pointer") is True and msg.get("provider") != "demo",
                       review=self._approve, confirm=msg.get("mode") == "confirm")
@@ -474,7 +474,8 @@ class Host:
             if not self.agent or not self.agent.session or self.session_reg is None:
                 self.send("error", message="No active conversation. Start a new session.")
                 return
-            merged = {**self.config, **msg}
+            # Never inherit navigation consent from a preceding turn.
+            merged = {**self.config, "hands_off_navigation": False, **msg}
             if self._identity(merged) != self.identity:
                 self.send("error", message="Provider, account, workspace or policy changed. Start a new session.")
                 return
@@ -504,6 +505,7 @@ class Host:
         reg = hit or self._registry(msg, cwd)
         context = "" if direct or name == "native" else self._context(reg, None, task, msg, name, hit is not None)
         reg.ctx.confirm = msg.get("mode") == "confirm"
+        reg.ctx.hands_off_navigation = msg.get("hands_off_navigation") is True and name != "demo"
 
         policy = reg.ctx.policy
         cap = lambda a, b: b if a is None else a if b is None else min(a, b)
@@ -561,6 +563,7 @@ class Host:
                 self.send("error", message=str(e))
                 return
         reg.ctx.confirm |= msg.get("mode") == "confirm"
+        reg.ctx.hands_off_navigation = msg.get("hands_off_navigation") is True and msg.get("provider") != "demo"
         for field in ("max_cost", "max_tokens", "max_steps", "max_output"):
             value = _num(msg.get(field), float if field == "max_cost" else int)
             obj = agent.limits if field in ("max_cost", "max_tokens") else agent

@@ -81,7 +81,7 @@ import AppKit
             return false
         }
         let pids = apps.map(\.processIdentifier)
-        func frames() -> [CGWindowID: CGRect]? {
+        func frames(requireOriginalScreen: Bool = true) -> [CGWindowID: CGRect]? {
             var result: [CGWindowID: CGRect] = [:]
             guard let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else { return nil }
             for w in windows {
@@ -90,7 +90,7 @@ import AppKit
                       let bounds = w[kCGWindowBounds as String] as? [String: Any],
                       var frame = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { continue }
                 frame.origin.y = top - frame.maxY
-                guard screens[index].frame.contains(frame) else { return nil }
+                guard !requireOriginalScreen || screens[index].frame.contains(frame) else { return nil }
                 result[id] = frame
             }
             return result
@@ -128,8 +128,11 @@ import AppKit
             let deadline = ContinuousClock.now.advanced(by: .seconds(180))
             var minimized = false
             while .now < deadline && children.allSatisfy(\.isRunning) {
-                let current = frames()
-                if current == [:] { minimized = true }
+                let current = frames(requireOriginalScreen: false)
+                if let current, current.allSatisfy({ key, frame in
+                    guard let original = before[key] else { return false }
+                    return frame.width * frame.height < original.width * original.height * 0.8
+                }) { minimized = true }
                 if minimized && current == before {
                     print("DISPLAY_FIXTURE_RESTORED", before)
                     try await Task.sleep(for: .seconds(3))

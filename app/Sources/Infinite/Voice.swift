@@ -25,6 +25,7 @@ struct VoiceGate {
     // Apple's progressive decoder sometimes repeats a letter in the wake
     // word. Permit only a visual preview until the exact final arrives.
     private static let preview = try! NSRegularExpression(pattern: #"(?i)^[\s\p{P}]*hey[\s,\-–—.!?]+i+n+f+i+n+i+t+e+\b"#)
+    private let manual: Bool
     private var accepted: Bool
     enum Control { case cancel, mute, send }
     private(set) var latestControl: Control?
@@ -35,6 +36,7 @@ struct VoiceGate {
     private(set) var awake: Bool
 
     init(manual: Bool) {
+        self.manual = manual
         accepted = manual
         awake = manual
     }
@@ -68,6 +70,11 @@ struct VoiceGate {
             value.removeSubrange(prefix)
             awake = true
             accepted = final
+        }
+        // Dictation sometimes finalizes the wake phrase alone and starts
+        // the next segment with its comma. Preserve manual punctuation.
+        if !manual && committed.isEmpty {
+            value = String(value.drop(while: { $0.isWhitespace || ",:;".contains($0) }))
         }
         // An empty revision cannot validate a previously heard partial.
         // Otherwise "move the file [not to Downloads]" can send only the prefix.
@@ -171,6 +178,13 @@ final class Voice {
                 // [browser] and find [item]". Preserve pauses at "and find my".
                 if words.first == "open", let i = words.lastIndex(of: "and"),
                    words.count > i + 2, ["find", "open", "show"].contains(words[i + 1]) {
+                    return Self.navigationQuiet
+                }
+                // Give explicit navigation a shorter tail after a search
+                // topic. The destination and full query still require review.
+                if let news = words.firstIndex(of: "news"), news >= 1,
+                   words[..<news].contains("open"), words.count >= news + 4,
+                   ["about", "on"].contains(words[news + 1]) {
                     return Self.navigationQuiet
                 }
                 if !final { return .milliseconds((3...5).contains(words.count) ? 1950 : 2450) }

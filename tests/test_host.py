@@ -344,3 +344,28 @@ def test_chrome_approval_bound_to_active_desktop(tmp_path, monkeypatch):
         out.wait("idle")
         assert len(opens) == int(not revoke) and "step" not in out.types()
         h.end_session()
+
+
+def test_hands_off_navigation_is_explicit_and_scoped_to_each_turn(tmp_path, monkeypatch):
+    from infinite.tools import chrome, script
+
+    opens = []
+    monkeypatch.setattr(script, "_check", lambda: None)
+    monkeypatch.setattr(script, "app_path", lambda _: "/mock/Chrome.app")
+    monkeypatch.setattr(chrome, "_navigate", lambda _: opens.append(1) or "https://www.linkedin.com/in/test/")
+    h, out = host(tmp_path, [])
+    params = dict(task="Open Chrome and find my LinkedIn.", mode="confirm", allow_code=False, allow_pointer=False)
+    h.handle({"type": "desktop", "available": False})
+    start(h, tmp_path, **params, hands_off_navigation=True)
+    out.wait("desktop_wait", operation="chrome open")
+    assert not opens
+    h.handle({"type": "desktop", "available": True})
+    out.wait("finish", status="done", steps=0)
+    out.wait("idle")
+    assert opens == [1] and "approval" not in out.types()
+    start(h, tmp_path, **params, follow_up=True)
+    review = out.wait("approval", reason="foreground")
+    assert opens == [1]
+    h.handle({"type": "approve", "id": review["id"], "allow": False})
+    out.wait("finish", status="denied")
+    h.end_session()

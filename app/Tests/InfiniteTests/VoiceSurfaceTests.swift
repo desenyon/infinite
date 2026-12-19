@@ -36,27 +36,55 @@ import Testing
     for unsafe in [Approval(id: 12, command: command + " extra", reason: "foreground"),
                    Approval(id: 12, command: command, reason: "policy")] {
         model.approvals = [unsafe]
-        #expect(model.profileApproval == nil)
-        model.decideProfile(unsafe, run: "abc", allow: true)
+        #expect(model.voiceReview?.approval == nil)
+        model.decideVoiceReview(unsafe, run: "abc", allow: true)
     }
     model.approvals = [approval, approval]
-    #expect(model.profileApproval == nil)
+    #expect(model.voiceReview?.approval == nil)
     model.approvals = [approval]
     model.runProvider = "chatgpt"
-    #expect(model.profileApproval == nil)
+    #expect(model.voiceReview?.approval == nil)
     model.runProvider = "native"
-    #expect(model.profileApproval == approval)
+    #expect(model.voiceReview?.approval == approval)
     #expect(notch.summary == "Open your LinkedIn profile in Chrome?")
-    model.decideProfile(approval, run: "stale", allow: true)
+    model.decideVoiceReview(approval, run: "stale", allow: true)
     model.listening = true
-    model.decideProfile(approval, run: "abc", allow: true)
+    model.decideVoiceReview(approval, run: "abc", allow: true)
     model.listening = false
     #expect(sent.isEmpty)
-    model.decideProfile(approval, run: "abc", allow: true)
-    model.decideProfile(approval, run: "abc", allow: true)
+    model.decideVoiceReview(approval, run: "abc", allow: true)
+    model.decideVoiceReview(approval, run: "abc", allow: true)
     #expect(sent.count == 1 && sent.first?.str("type") == "approve" && sent.first?.bool("allow") == true)
     model.apply(["type": "ask", "question": "Which browser should I use?"])
     #expect(notch.summary == "Which browser should I use?")
     model.apply(["type": "finish", "status": "done", "answer": "Opened in Chrome."])
     #expect(notch.summary == "Opened in Chrome.")
+}
+
+@Test func splitWakeDiscardOnlySpokenDelimiter() {
+    var gate = VoiceGate(manual: false)
+    gate.receive("Hey Infinite", final: true)
+    gate.receive(", I want you to open some news about AI", final: true)
+    #expect(gate.command == "I want you to open some news about AI")
+    var dictation = VoiceGate(manual: true)
+    dictation.receive(", continue", final: true)
+    #expect(dictation.command == ", continue")
+}
+
+@MainActor @Test func inlineReviewMatchesExactSearchDestination() {
+    let model = AppModel()
+    model.apply(["type": "ready", "providers": [["id": "native", "ready": true]]])
+    model.submit(spoken: "Open news about music")
+    model.apply(["type": "start", "run": "def", "provider": "native"])
+    let text = "Open Google News in your default browser\nSearch for “live music”\n"
+    for url in ["https://www.google.com/search?q=live%20music",
+                "https://news.google.com/search?q=other",
+                "https://news.google.com/search?q=live%20music&extra=1",
+                "https://news.google.com/search?q=live%20music\n"] {
+        model.approvals = [Approval(id: 7, command: text + url, reason: "foreground")]
+        #expect(model.voiceReview == nil)
+    }
+    model.approvals = [Approval(id: 7, command: text + "https://news.google.com/search?q=live%20music",
+                                reason: "foreground")]
+    #expect(model.voiceReview?.title == "Open Google News in your default browser?\n“live music”")
 }

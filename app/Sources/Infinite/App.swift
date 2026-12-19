@@ -89,7 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task {
             for shelf in shelves {
                 while shelf.busy { try? await Task.sleep(for: .milliseconds(50)) }
-                if !shelf.parked.isEmpty { shelf.change() }
+                if !shelf.parked.isEmpty { shelf.change(restoringOnQuit: true) }
             }
             while shelves.contains(where: \.busy) { try? await Task.sleep(for: .milliseconds(50)) }
             if shelves.contains(where: { !$0.parked.isEmpty }) {

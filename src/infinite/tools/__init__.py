@@ -19,7 +19,7 @@ from ..dsl import Action
 
 # Fixed, foreground-only browser operations validate a concrete destination
 # and request their own review before dispatch.
-_NAVIGATION = {"chrome open", "browse"}
+_NAVIGATION = {"chrome open", "browse", "launch"}
 
 
 @dataclass
@@ -96,6 +96,21 @@ class Context:
     confirm: bool = False
     policy_review: bool = False
     cancelled: Callable[[], bool] = lambda: False
+
+    # Per-turn preference from the desktop host. Only a deterministic match
+    # of the user's current request creates a one-operation authorization.
+    hands_off_navigation: bool = False
+    direct_navigation: bool = False
+    desktop_available: Callable[[], bool] = lambda: True
+
+    def review_navigation(self, text: str) -> None:
+        rule = self.policy.verdict(text) if self.policy else None
+        if rule and rule[0] == "deny":
+            raise Denied("denied by policy")
+        if not self.direct_navigation or self.policy_review or (rule and rule[0] == "confirm"):
+            self.require_review(text, "foreground")
+        if self.cancelled() or not self.desktop_available():
+            raise Denied("desktop no longer available")
 
     def require_review(self, text: str, reason: str):
         if not self.review or not self.review(text, reason) or self.cancelled():
@@ -204,7 +219,7 @@ class Registry:
                 out.append(f"[{name}] already loaded")
         return Result("\n".join(out), observe=True, replay="")
 
-    def execute(self, action: Action, *, with_docs: bool = True) -> Result:
+    def execute(self, action: Action, *, with_docs: bool = True, direct_request: bool = False) -> Result:
         # One command can consume the previous observation. Even an invalid
         # intervening command burns both kinds of evidence.
         miss = self.ctx.state.pop("ax_miss", None)
@@ -247,16 +262,25 @@ class Registry:
             prefix = loaded.text + "\n---\n"
         try:
             focused = tool.name in {"ax type", "ax key", "ax focus", "ax open"}
-            if tool.name in {"write", "edit", "copy", "object"}:
+            if tool.name in _NAVIGATION:
+                ctx = replace(ctx, direct_navigation=direct_request and ctx.hands_off_navigation,
+                              policy_review=ctx.policy_review or bool(verdict and verdict[0] == "confirm"))
+            elif tool.name in {"write", "edit", "copy", "object"}:
                 if verdict and verdict[0] == "confirm":
                     ctx = replace(ctx, confirm=True, policy_review=True)
-            elif tool.name not in {"screen click", "ax key", "ax type"} and tool.name not in _NAVIGATION:
+            elif tool.name not in {"screen click", "ax key", "ax type"}:
                 if focused:
                     ctx.require_review(action.raw, "foreground")
                 elif verdict and verdict[0] == "confirm" and ts.name not in {"shell", "term"}:
                     ctx.require_review(action.raw, "policy")
                 elif ctx.confirm and not tool.observe and ts.name != "objects":
-                    ctx.require_review(action.raw, "confirm")
+                    # Only the explicit URL at the start of a user's read
+                    # request may open in an isolated headless browser.
+                    auto_read = (direct_request and ctx.hands_off_navigation and not interactive
+                                 and tool.name == "web open" and len(sub.args) == 1
+                                 and sub.args[0].lower().startswith("https://"))
+                    if not auto_read:
+                        ctx.require_review(action.raw, "confirm")
             if ctx.cancelled():
                 return Result("cancelled", ok=False)
             if tool.name not in {"object", "lines", "copy"} and tool.name not in _NAVIGATION:

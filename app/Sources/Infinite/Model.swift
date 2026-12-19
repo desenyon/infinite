@@ -357,6 +357,9 @@ final class AppModel {
         var msg = message("start", providerID: pid)
         msg["task"] = task
         if follow { msg["follow_up"] = true }
+        if !demo && (voice || mode == "auto") {
+            msg["hands_off_navigation"] = UserDefaults.standard.bool(forKey: "handsOffNavigation")
+        }
         if voice {
             msg["mode"] = "confirm"
             msg["allow_code"] = false
@@ -393,17 +396,32 @@ final class AppModel {
 
     func stop() { if isRunning { send(["type": "stop"]) } }
 
-    // Only this fixed native operation fits a complete, unambiguous
-    // approval on the voice surface. Everything else needs full review.
-    var profileApproval: Approval? {
-        guard isRunning, lastWasVoice, runProvider == "native", approvals.count == 1,
-              let a = approvals.first, a.reason == "foreground",
-              a.command == "chrome open https://www.linkedin.com/in/me/" else { return nil }
-        return a
+    // Only offer one-click review when the whole action fits the label.
+    // Bind displayed text to an exact native command and destination.
+    var voiceReview: (approval: Approval, title: String)? {
+        guard isRunning, lastWasVoice, runProvider == "native", !runID.isEmpty,
+              approvals.count == 1, let a = approvals.first, a.reason == "foreground" else { return nil }
+        if a.command == "chrome open https://www.linkedin.com/in/me/" {
+            return (a, "Open your LinkedIn profile in Chrome?")
+        }
+        let lines = a.command.components(separatedBy: "\n")
+        guard lines.count == 3, lines[1].hasPrefix("Search for “"), lines[1].hasSuffix("”") else { return nil }
+        let query = String(lines[1].dropFirst("Search for “".count).dropLast())
+        let safe = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        guard (1...42).contains(query.count), query.contains(where: { $0.isLetter || $0.isNumber }),
+              query.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || " .-".contains($0)) }),
+              let encoded = query.addingPercentEncoding(withAllowedCharacters: safe) else { return nil }
+        for (name, host) in [("Google News", "news.google.com"), ("Google Search", "www.google.com")] {
+            if lines[0] == "Open \(name) in your default browser",
+               lines[2] == "https://\(host)/search?q=\(encoded)" {
+                return (a, "Open \(name) in your default browser?\n“\(query)”")
+            }
+        }
+        return nil
     }
 
-    func decideProfile(_ approval: Approval, run: String, allow: Bool) {
-        guard !listening, !run.isEmpty, runID == run, profileApproval == approval else { return }
+    func decideVoiceReview(_ approval: Approval, run: String, allow: Bool) {
+        guard !listening, runID == run, voiceReview?.approval == approval else { return }
         approve(approval, allow)
     }
 

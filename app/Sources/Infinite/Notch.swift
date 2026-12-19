@@ -143,7 +143,7 @@ final class NotchController {
         }
         let current = workspace.selected
         let task = current.model
-        if task.profileApproval != nil { return "Open your LinkedIn profile in Chrome?" }
+        if let review = task.voiceReview { return review.title }
         if task.lastWasVoice, !task.approvals.isEmpty { return "Review this action to continue" }
         if task.lastWasVoice, let question = task.question, !question.isEmpty { return preview(question) }
         if current.awaiting { return current.activity }
@@ -402,13 +402,13 @@ struct FloatingView: View {
                             CompactAction(icon: "arrow.up", title: v.mode == .dictate ? "Insert" : "Send now",
                                           primary: true, perform: v.finish)
                         }
-                    } else if let approval = session.model.profileApproval {
+                    } else if let review = session.model.voiceReview {
                         let run = session.model.runID
                         CompactAction(icon: "xmark", title: "Decline") {
-                            session.model.decideProfile(approval, run: run, allow: false)
+                            session.model.decideVoiceReview(review.approval, run: run, allow: false)
                         }
-                        CompactAction(icon: "checkmark", title: "Open LinkedIn in Chrome", primary: true) {
-                            session.model.decideProfile(approval, run: run, allow: true)
+                        CompactAction(icon: "checkmark", title: "Allow · " + review.title, primary: true) {
+                            session.model.decideVoiceReview(review.approval, run: run, allow: true)
                         }
                     } else {
                         if session.model.isRunning {

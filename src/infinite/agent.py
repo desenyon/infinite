@@ -126,9 +126,9 @@ class Agent:
         return True, done, ""
 
     # -------------------------------------------------------------- one model call
-    def _execute(self, a: dsl.Action, index: int, ledger: Ledger) -> tuple[Result, Block]:
+    def _execute(self, a: dsl.Action, index: int, ledger: Ledger, *, direct_request: bool = False) -> tuple[Result, Block]:
         self.emit("action", {"index": index, "command": a.raw})
-        r: Result = self.registry.execute(a)
+        r: Result = self.registry.execute(a, direct_request=direct_request)
         sent = tokens.count(r.text)
         ledger.observation(r.raw_tokens or sent, sent)
         ledger.result(index, a.raw, r.ok, sent, r.raw_tokens or sent, r.text, verified=r.verified)
@@ -296,7 +296,7 @@ class Agent:
         # A typed plan is cheaper and safer than replaying a past model's text.
         if direct:
             self.emit("action", {"index": 1, "command": direct.raw})
-            result = self.registry.execute(direct, with_docs=False)
+            result = self.registry.execute(direct, with_docs=False, direct_request=True)
             status = "done" if result.verified else "error"
             if result.denied:
                 status = "denied"
@@ -344,7 +344,7 @@ class Agent:
                     break
                 self.emit("step", {"n": n, "context": ctx_est, "budget": self.budget})
                 if n == 1 and seed:
-                    result, block = self._execute(seed, 0, ledger)
+                    result, block = self._execute(seed, 0, ledger, direct_request=True)
                     if not result.ok:
                         status = "denied" if result.denied else "uncertain" if result.uncertain else "error"
                         answer = result.text

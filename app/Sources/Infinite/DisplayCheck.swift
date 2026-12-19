@@ -124,13 +124,28 @@ import AppKit
             let sent = ContinuousClock.now
             notch.minimize()
             while shelf.busy { try? await Task.sleep(for: .milliseconds(10)) }
+            // A Dock minimization removes the ID from the visible list.
+            // Stage Manager instead transforms that exact ID into a thumbnail.
+            func compressed() -> Bool {
+                guard let current = visible(pids, layer: 0) else { return false }
+                return current.allSatisfy { row in
+                    before.contains { original in
+                        row.pid == original.pid && row.id == original.id &&
+                            row.frame.size.width * row.frame.size.height <
+                            original.frame.size.width * original.frame.size.height * 0.8
+                    }
+                }
+            }
             for _ in 0..<80 {
-                if visible(pids, layer: 0) == [] { break }
+                if compressed() { break }
                 try? await Task.sleep(for: .milliseconds(20))
             }
-            let hidden = await Task.detached { choices.allSatisfy { $0.position() == .parked } }.value
-            let parked = hidden && visible(pids, layer: 0) == [] && Set(shelf.parked.map(\.id)) == ids && shelf.warning.isEmpty
-            print("Minimize", parked, sent.duration(to: .now), shelf.parked.count, shelf.warning)
+            let states = await Task.detached { choices.map { $0.position() } }.value
+            let parked = states.allSatisfy(\.isParked) && compressed()
+                && Set(shelf.parked.map(\.id)) == ids && shelf.warning.isEmpty
+            print("Minimize", parked, sent.duration(to: .now), shelf.parked.count, shelf.warning,
+                  "thumbnails", states.filter { $0 == .thumbnail }.count)
+            fflush(stdout)
             try? await Task.sleep(for: .milliseconds(200))
             guard !shelf.busy, !shelf.parked.isEmpty, shelf.parked.allSatisfy({ ids.contains($0.id) }) else { return false }
             let pulled = ContinuousClock.now
@@ -143,6 +158,7 @@ import AppKit
             let restored = await Task.detached { choices.allSatisfy { $0.position() == .visible } }.value
             let same = visible(pids, layer: 0) == before
             print("Pull out", restored && same, pulled.duration(to: .now), "matching PIDs, IDs and frames", same, shelf.warning)
+            if !same { print("Expected", before, "observed", visible(pids, layer: 0) as Any) }
             return parked && restored && same && shelf.available && shelf.warning.isEmpty
         }
         return false
