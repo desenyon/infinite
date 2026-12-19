@@ -1,0 +1,208 @@
+{
+  "macOS": "27.2",
+  "arch": "arm64",
+  "summary": {
+    "native": {
+      "n": 2,
+      "correct": 2,
+      "p50_ms": 102.03,
+      "p95_ms": 192.09,
+      "calls": 0,
+      "screen_attempts": 0,
+      "tokens": {
+        "input": 0,
+        "cache_read": 0,
+        "output": 0
+      }
+    },
+    "chatgpt": {
+      "n": 4,
+      "correct": 4,
+      "p50_ms": 42065.0,
+      "p95_ms": 82378.15,
+      "calls": 10,
+      "screen_attempts": 0,
+      "tokens": {
+        "input": 8610,
+        "cache_read": 0,
+        "output": 7404
+      }
+    }
+  },
+  "runs": [
+    {
+      "case": "lines",
+      "provider": "native",
+      "model": "native",
+      "passed": true,
+      "status": "done",
+      "ms": 192.09,
+      "calls": 0,
+      "usage": {
+        "input": 0,
+        "output": 0,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": 0.0,
+      "operations": [
+        "lines",
+        "lines"
+      ],
+      "first_token_ms": [],
+      "failures": 0,
+      "screen_attempts": 0
+    },
+    {
+      "case": "copy",
+      "provider": "native",
+      "model": "native",
+      "passed": true,
+      "status": "done",
+      "ms": 11.97,
+      "calls": 0,
+      "usage": {
+        "input": 0,
+        "output": 0,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": 0.0,
+      "operations": [
+        "copy",
+        "copy"
+      ],
+      "first_token_ms": [],
+      "failures": 0,
+      "screen_attempts": 0
+    },
+    {
+      "case": "extract",
+      "provider": "chatgpt",
+      "model": "gpt-6.3-astra",
+      "passed": true,
+      "status": "done",
+      "ms": 82378.15,
+      "calls": 2,
+      "usage": {
+        "input": 1567,
+        "output": 3831,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": null,
+      "operations": [
+        "objects",
+        "grep",
+        "objects",
+        "grep"
+      ],
+      "first_token_ms": [
+        1691,
+        1562
+      ],
+      "failures": 0,
+      "screen_attempts": 0
+    },
+    {
+      "case": "total",
+      "provider": "chatgpt",
+      "model": "gpt-6.3-astra",
+      "passed": true,
+      "status": "done",
+      "ms": 4741.88,
+      "calls": 2,
+      "usage": {
+        "input": 1663,
+        "output": 82,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": null,
+      "operations": [
+        "objects",
+        "lines",
+        "lines",
+        "read",
+        "objects",
+        "objects",
+        "lines",
+        "lines"
+      ],
+      "first_token_ms": [
+        1820,
+        1445
+      ],
+      "failures": 0,
+      "screen_attempts": 0
+    },
+    {
+      "case": "report",
+      "provider": "chatgpt",
+      "model": "gpt-6.3-astra",
+      "passed": true,
+      "status": "done",
+      "ms": 6961.74,
+      "calls": 3,
+      "usage": {
+        "input": 2683,
+        "output": 120,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": null,
+      "operations": [
+        "objects",
+        "grep",
+        "objects",
+        "grep",
+        "objects",
+        "grep",
+        "write",
+        "read"
+      ],
+      "first_token_ms": [
+        1987,
+        1660,
+        1372
+      ],
+      "failures": 0,
+      "screen_attempts": 0
+    },
+    {
+      "case": "form",
+      "provider": "chatgpt",
+      "model": "gpt-6.3-astra",
+      "passed": true,
+      "status": "done",
+      "ms": 77168.26,
+      "calls": 3,
+      "usage": {
+        "input": 2697,
+        "output": 3371,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": null,
+      "operations": [
+        "web open",
+        "web open",
+        "web fill",
+        "web click"
+      ],
+      "first_token_ms": [
+        1941,
+        1602,
+        1950
+      ],
+      "failures": 0,
+      "screen_attempts": 0
+    }
+  ]
+}

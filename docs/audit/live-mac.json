@@ -1,0 +1,490 @@
+{
+  "macOS": "27.2",
+  "arch": "arm64",
+  "summary": {
+    "native": {
+      "n": 6,
+      "correct": 6,
+      "p50_ms": 70.52,
+      "p95_ms": 182.24,
+      "calls": 0,
+      "screen_attempts": 0,
+      "tokens": {
+        "input": 0,
+        "cache_read": 0,
+        "output": 0
+      }
+    },
+    "chatgpt": {
+      "n": 12,
+      "correct": 12,
+      "p50_ms": 3034.97,
+      "p95_ms": 5077.25,
+      "calls": 18,
+      "screen_attempts": 0,
+      "tokens": {
+        "input": 8688,
+        "cache_read": 0,
+        "output": 225
+      }
+    }
+  },
+  "runs": [
+    {
+      "case": "lines",
+      "provider": "native",
+      "model": "native",
+      "passed": true,
+      "status": "done",
+      "ms": 96.42,
+      "calls": 0,
+      "usage": {
+        "input": 0,
+        "output": 0,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": 0.0,
+      "operations": [
+        "lines"
+      ],
+      "first_token_ms": [],
+      "failures": 0,
+      "screen_attempts": 0
+    },
+    {
+      "case": "copy",
+      "provider": "native",
+      "model": "native",
+      "passed": true,
+      "status": "done",
+      "ms": 28.96,
+      "calls": 0,
+      "usage": {
+        "input": 0,
+        "output": 0,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": 0.0,
+      "operations": [
+        "copy"
+      ],
+      "first_token_ms": [],
+      "failures": 0,
+      "screen_attempts": 0
+    },
+    {
+      "case": "extract",
+      "provider": "chatgpt",
+      "model": "gpt-6.3-astra",
+      "passed": true,
+      "status": "done",
+      "ms": 2663.16,
+      "calls": 1,
+      "usage": {
+        "input": 165,
+        "output": 7,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": null,
+      "operations": [
+        "read"
+      ],
+      "first_token_ms": [
+        2217
+      ],
+      "failures": 0,
+      "screen_attempts": 0
+    },
+    {
+      "case": "total",
+      "provider": "chatgpt",
+      "model": "gpt-6.3-astra",
+      "passed": true,
+      "status": "done",
+      "ms": 1444.36,
+      "calls": 1,
+      "usage": {
+        "input": 180,
+        "output": 6,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": null,
+      "operations": [
+        "read"
+      ],
+      "first_token_ms": [
+        1397
+      ],
+      "failures": 0,
+      "screen_attempts": 0
+    },
+    {
+      "case": "report",
+      "provider": "chatgpt",
+      "model": "gpt-6.3-astra",
+      "passed": true,
+      "status": "done",
+      "ms": 4152.66,
+      "calls": 2,
+      "usage": {
+        "input": 1150,
+        "output": 33,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": null,
+      "operations": [
+        "read",
+        "write",
+        "read"
+      ],
+      "first_token_ms": [
+        2220,
+        1831
+      ],
+      "failures": 0,
+      "screen_attempts": 0
+    },
+    {
+      "case": "form",
+      "provider": "chatgpt",
+      "model": "gpt-6.3-astra",
+      "passed": true,
+      "status": "done",
+      "ms": 4888.07,
+      "calls": 2,
+      "usage": {
+        "input": 1395,
+        "output": 29,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": null,
+      "operations": [
+        "web open",
+        "web fill",
+        "web click"
+      ],
+      "first_token_ms": [
+        1939,
+        1689
+      ],
+      "failures": 0,
+      "screen_attempts": 0
+    },
+    {
+      "case": "lines",
+      "provider": "native",
+      "model": "native",
+      "passed": true,
+      "status": "done",
+      "ms": 182.24,
+      "calls": 0,
+      "usage": {
+        "input": 0,
+        "output": 0,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": 0.0,
+      "operations": [
+        "lines"
+      ],
+      "first_token_ms": [],
+      "failures": 0,
+      "screen_attempts": 0
+    },
+    {
+      "case": "copy",
+      "provider": "native",
+      "model": "native",
+      "passed": true,
+      "status": "done",
+      "ms": 12.37,
+      "calls": 0,
+      "usage": {
+        "input": 0,
+        "output": 0,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": 0.0,
+      "operations": [
+        "copy"
+      ],
+      "first_token_ms": [],
+      "failures": 0,
+      "screen_attempts": 0
+    },
+    {
+      "case": "extract",
+      "provider": "chatgpt",
+      "model": "gpt-6.3-astra",
+      "passed": true,
+      "status": "done",
+      "ms": 2584.24,
+      "calls": 1,
+      "usage": {
+        "input": 167,
+        "output": 7,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": null,
+      "operations": [
+        "read"
+      ],
+      "first_token_ms": [
+        2040
+      ],
+      "failures": 0,
+      "screen_attempts": 0
+    },
+    {
+      "case": "total",
+      "provider": "chatgpt",
+      "model": "gpt-6.3-astra",
+      "passed": true,
+      "status": "done",
+      "ms": 1470.78,
+      "calls": 1,
+      "usage": {
+        "input": 182,
+        "output": 6,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": null,
+      "operations": [
+        "read"
+      ],
+      "first_token_ms": [
+        1459
+      ],
+      "failures": 0,
+      "screen_attempts": 0
+    },
+    {
+      "case": "report",
+      "provider": "chatgpt",
+      "model": "gpt-6.3-astra",
+      "passed": true,
+      "status": "done",
+      "ms": 3406.79,
+      "calls": 2,
+      "usage": {
+        "input": 1154,
+        "output": 33,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": null,
+      "operations": [
+        "read",
+        "write",
+        "read"
+      ],
+      "first_token_ms": [
+        1664,
+        1600
+      ],
+      "failures": 0,
+      "screen_attempts": 0
+    },
+    {
+      "case": "form",
+      "provider": "chatgpt",
+      "model": "gpt-6.3-astra",
+      "passed": true,
+      "status": "done",
+      "ms": 5077.25,
+      "calls": 2,
+      "usage": {
+        "input": 1399,
+        "output": 29,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": null,
+      "operations": [
+        "web open",
+        "web fill",
+        "web click"
+      ],
+      "first_token_ms": [
+        2172,
+        2142
+      ],
+      "failures": 0,
+      "screen_attempts": 0
+    },
+    {
+      "case": "lines",
+      "provider": "native",
+      "model": "native",
+      "passed": true,
+      "status": "done",
+      "ms": 85.08,
+      "calls": 0,
+      "usage": {
+        "input": 0,
+        "output": 0,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": 0.0,
+      "operations": [
+        "lines"
+      ],
+      "first_token_ms": [],
+      "failures": 0,
+      "screen_attempts": 0
+    },
+    {
+      "case": "copy",
+      "provider": "native",
+      "model": "native",
+      "passed": true,
+      "status": "done",
+      "ms": 55.95,
+      "calls": 0,
+      "usage": {
+        "input": 0,
+        "output": 0,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": 0.0,
+      "operations": [
+        "copy"
+      ],
+      "first_token_ms": [],
+      "failures": 0,
+      "screen_attempts": 0
+    },
+    {
+      "case": "extract",
+      "provider": "chatgpt",
+      "model": "gpt-6.3-astra",
+      "passed": true,
+      "status": "done",
+      "ms": 2211.07,
+      "calls": 1,
+      "usage": {
+        "input": 166,
+        "output": 7,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": null,
+      "operations": [
+        "read"
+      ],
+      "first_token_ms": [
+        1908
+      ],
+      "failures": 0,
+      "screen_attempts": 0
+    },
+    {
+      "case": "total",
+      "provider": "chatgpt",
+      "model": "gpt-6.3-astra",
+      "passed": true,
+      "status": "done",
+      "ms": 1564.24,
+      "calls": 1,
+      "usage": {
+        "input": 181,
+        "output": 6,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": null,
+      "operations": [
+        "read"
+      ],
+      "first_token_ms": [
+        1540
+      ],
+      "failures": 0,
+      "screen_attempts": 0
+    },
+    {
+      "case": "report",
+      "provider": "chatgpt",
+      "model": "gpt-6.3-astra",
+      "passed": true,
+      "status": "done",
+      "ms": 3495.01,
+      "calls": 2,
+      "usage": {
+        "input": 1152,
+        "output": 33,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": null,
+      "operations": [
+        "read",
+        "write",
+        "read"
+      ],
+      "first_token_ms": [
+        1626,
+        1701
+      ],
+      "failures": 0,
+      "screen_attempts": 0
+    },
+    {
+      "case": "form",
+      "provider": "chatgpt",
+      "model": "gpt-6.3-astra",
+      "passed": true,
+      "status": "done",
+      "ms": 4008.35,
+      "calls": 2,
+      "usage": {
+        "input": 1397,
+        "output": 29,
+        "cache_read": 0,
+        "cache_write": 0,
+        "estimated": false
+      },
+      "usd": null,
+      "operations": [
+        "web open",
+        "web fill",
+        "web click"
+      ],
+      "first_token_ms": [
+        1593,
+        1499
+      ],
+      "failures": 0,
+      "screen_attempts": 0
+    }
+  ]
+}

@@ -38,7 +38,7 @@ Chromium is optional and installed separately. The local build bundles Python an
 
 The Apple Events adapters are experimental. Use a test account and disposable data for acceptance. They may request Automation access. Event moves are limited to personal timed events without attendees or recurrence. App changes need interactive approval. Timeouts or partial updates require inspection. There is no transaction across applications.
 
-A verified badge applies to the operation it accompanies. A model answer or a successful process exit alone cannot verify an outcome. Tool results are untrusted input. The model can request additional capabilities, including shell, scripts, live terminals, browser and accessibility tools. Open-ended routing remains model-directed. Known object operations have deterministic checks.
+A verified badge applies to the operation it accompanies. A model answer or a successful process exit alone cannot verify an outcome. Tool results are untrusted input. For explicit requests like `Read notes.txt and return just the deadline`, Infinite can read a small local document before inference. The model sees its numbered contents. Simple questions about one complete document get a text-only answer with no further tool calls. Longer files can require paging. Explicit web navigation can also start before inference. Both paths use the same tool policy as a model command.
 
 ## Who pays
 
@@ -51,7 +51,7 @@ A verified badge applies to the operation it accompanies. A model answer or a su
 | Ollama, LM Studio, vLLM | Start the local server | Local compute |
 | Claude Code | Add Infinite MCP to that client | External client controls login and billing |
 
-Infinite uses [OpenAI public-client registration](https://developers.openai.com/siwc/token-sharing-open-source/sign-in), [account lifecycle](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions) and [Responses streaming](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference). Sign in again after upgrading. The prior `auth.json` remains untouched and unused. New OAuth credentials are stored in an owner-only `connections.json` under `INFINITE_HOME` or `~/.infinite`. Pasted Mac API keys use Keychain. For OpenRouter an explicit key takes precedence over an environment key, then the connected grant. Disconnect a current ChatGPT connection before choosing a different account. Run `infinite accounts` to check local records and `infinite logout chatgpt` to attempt revocation and clear local tokens. A live plan request still needs account acceptance. The retired GitHub Models preset has been removed.
+Infinite uses [OpenAI public-client registration](https://developers.openai.com/siwc/token-sharing-open-source/sign-in), [account lifecycle](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions) and [Responses streaming](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference). Sign in again after upgrading. The prior `auth.json` remains untouched and unused. New OAuth credentials are stored in an owner-only `connections.json` under `INFINITE_HOME` or `~/.infinite`. Pasted Mac API keys use Keychain. For OpenRouter an explicit key takes precedence over an environment key, then the connected grant. Disconnect a current ChatGPT connection before choosing a different account. Run `infinite accounts` to check local records and `infinite logout chatgpt` to attempt revocation and clear local tokens. See the [live Mac results](docs/audit/live.md) for an end-to-end plan test. The retired GitHub Models preset has been removed.
 
 ~~~sh
 .venv/bin/infinite run -p chatgpt 'Summarize the design in README.md'
@@ -77,13 +77,14 @@ command = "/absolute/path/to/Infinite/.venv/bin/infinite"
 args = ["mcp"]
 ~~~
 
-Start with `objects`, passing `kind` and an optional `query`. Use `object` with the returned `ref`, a `verb` and optional `value`. MCP supports reading notes, counting lines and copying files. `run` accepts newline-separated commands for the full registry. This grants substantial local authority. Only connect trusted clients.
+Start with `objects`, passing `kind` and an optional `query`. Use `object` with the returned `ref`, a `verb` and optional `value`. MCP supports reading notes, counting lines and copying files. `run` accepts newline-separated commands for the enabled tools. This grants substantial local authority. Only connect trusted clients.
 
 ## Control boundaries
 
 - Native operations use file APIs or fixed Apple Events programs. Browser tasks use strict locators and an isolated headless context by default. Live browser attachment via `INFINITE_CDP` changes that isolation.
-- The built-in pointer fallback requires a focused window, Accessibility inspection, a scripting dictionary check when available, a unique OCR text target and one approval. It rechecks the window and label before a single left click. Stale, obscured or mismatched points fail closed. It cannot operate on unlabeled graphics. MCP and replay cannot approve this flow.
-- **This is not a sandbox.** Arbitrary code, shell and scripts run with the user's privileges. Pattern checks cannot prevent arbitrary code from synthesizing input. Keep Confirm enabled for unfamiliar work and isolate untrusted tasks. Avoid exposing secrets or sensitive screens.
+- **Pointer access defaults to off.** Enable Reviewed pointer fallback in Settings or use `infinite run --allow-pointer` in an interactive terminal. Only a fresh, complete `ax find "Label"` miss on the front window can lead immediately to `screen fallback "Label"`. Infinite checks native controls, menus and scripting support, requests approval for local OCR, requires one exact visible label and checks the Accessibility element at that point. One separately reviewed left click must still match the app, process, window, text, position and visibility. A changed target, intervening command or timeout invalidates permission. MCP and replay cannot approve clicks.
+- Agents do not have general screenshots or full-screen OCR. Direct human diagnostics such as `infinite observe screen` can capture screen contents. Avoid sensitive screens.
+- Shell, terminals, AppleScript, JXA, Shortcut execution and browser JavaScript are off for agents by default. Enable Allow code execution, `--allow-code` or MCP `INFINITE_ALLOW_CODE=1` only for trusted tasks. Direct `infinite exec` and the fixed demo retain code access. Arbitrary code runs with user privileges and can bypass desktop controls. These controls do not provide OS isolation. Use Confirm for unfamiliar work.
 - Use `~/.infinite/policy.toml` or `INFINITE_POLICY` for rules. CLI traces default to `./.infinite`, Mac traces to `~/.infinite`. Traces can contain commands, task text and result previews. Manage them as private data. Stop cancels pending work at safe points. Already committed effects remain.
 - Automatic trajectory replay is disabled. Explicit `infinite macro run NAME` runs stored commands. Inspect them first.
 
@@ -103,7 +104,7 @@ max_steps = 20
 
 ~~~sh
 .venv/bin/python -m pytest -q -rs --deselect tests/test_script.py::test_clipboard_roundtrip
-swift test --package-path app
+swift test --package-path app -Xswiftc -plugin-path -Xswiftc "$(dirname "$(xcrun --find swift)")/../lib/swift/host/plugins/testing"
 .venv/bin/python -m bench.evaluate
 .venv/bin/python bench/audit.py
 ~~~
