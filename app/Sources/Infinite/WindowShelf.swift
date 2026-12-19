@@ -12,6 +12,8 @@ struct ShelfItem: Identifiable {
     let icon: NSImage?
     let position: () -> Position
     let move: (Bool) -> Bool
+    // Only cheap AppKit reads belong here. Never poll another app's AX tree on the main thread.
+    var released: () -> Bool = { false }
 
     static func apps() -> [NSRunningApplication] {
         NSWorkspace.shared.runningApplications.filter {
@@ -26,19 +28,31 @@ struct ShelfItem: Identifiable {
         return DispatchQueue.main.sync(execute: body)
     }
 
+    /// PID alone is insufficient after an app relaunch. Distinguish a missing
+    /// lookup from a confirmed exit so a transient failure cannot lose a restore.
+    static func ownerPosition(terminated: Bool, sameInstance: Bool?, hidden: Bool) -> Position {
+        if terminated || sameInstance == false { return .gone }
+        guard sameInstance != nil else { return .unknown }
+        return hidden ? .parked : .visible
+    }
+
+    private static func owner(_ app: NSRunningApplication) -> Position {
+        onMain {
+            let current = NSRunningApplication(processIdentifier: app.processIdentifier)
+            return ownerPosition(terminated: app.isTerminated, sameInstance: current.map {
+                $0.isEqual(app) && $0.launchDate == app.launchDate
+            }, hidden: app.isHidden)
+        }
+    }
+
     static func application(_ app: NSRunningApplication) -> Self {
         Self(pid: app.processIdentifier, app: app.localizedName ?? "App", name: "All windows", icon: app.icon,
-             position: {
+             position: { owner(app) }, move: { hidden in
                  onMain {
-                     if app.isTerminated { return .gone }
-                     return app.isHidden ? .parked : .visible
-                 }
-             }, move: { hidden in
-                 onMain {
-                     guard !app.isTerminated else { return false }
+                     guard owner(app) == (hidden ? .visible : .parked) else { return false }
                      return hidden ? app.hide() : app.unhide()
                  }
-             })
+             }, released: { app.isTerminated || !app.isHidden })
     }
 
     private static func attribute(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
@@ -48,7 +62,7 @@ struct ShelfItem: Identifiable {
     }
 
     static func windows(of app: NSRunningApplication) -> [Self] {
-        guard AXIsProcessTrusted(), !app.isTerminated else { return [] }
+        guard AXIsProcessTrusted(), owner(app) == .visible else { return [] }
         let pid = app.processIdentifier
         let root = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(root, 0.3)
@@ -56,11 +70,17 @@ struct ShelfItem: Identifiable {
         return windows.enumerated().compactMap { index, window in
             AXUIElementSetMessagingTimeout(window, 0.3)
             let key = kAXMinimizedAttribute as CFString
-            var writable = DarwinBoolean(false)
-            guard AXUIElementIsAttributeSettable(window, key, &writable) == .success, writable.boolValue,
-                  attribute(window, "AXFullScreen") as? Bool != true else { return nil }
+            func supportsMove() -> Bool {
+                var actual: pid_t = 0
+                var writable = DarwinBoolean(false)
+                return AXUIElementGetPid(window, &actual) == .success && actual == pid
+                    && AXUIElementIsAttributeSettable(window, key, &writable) == .success && writable.boolValue
+                    && attribute(window, "AXFullScreen") as? Bool != true
+            }
+            guard supportsMove() else { return nil }
             let position: () -> Position = {
-                guard !app.isTerminated else { return .gone }
+                let state = owner(app)
+                if state == .gone || state == .unknown { return state }
                 var value: CFTypeRef?
                 let status = AXUIElementCopyAttributeValue(window, key, &value)
                 if status == .invalidUIElement { return .gone }
@@ -71,11 +91,33 @@ struct ShelfItem: Identifiable {
             let title = attribute(window, kAXTitleAttribute) as? String ?? ""
             return Self(pid: pid, app: app.localizedName ?? "App", name: title.isEmpty ? "Window \(index + 1)" : title,
                         icon: app.icon, position: position, move: { minimize in
-                guard !app.isTerminated else { return false }
-                return AXUIElementSetAttributeValue(window, key, minimize ? kCFBooleanTrue : kCFBooleanFalse) == .success
+                // The picker can stay open across full-screen switches, manual
+                // minimizes, and application relaunches. Recheck at dispatch.
+                guard supportsMove(), !minimize || owner(app) == .visible,
+                      position() == (minimize ? .visible : .parked) else { return false }
+                let result = AXUIElementSetAttributeValue(window, key, minimize ? kCFBooleanTrue : kCFBooleanFalse)
+                // A timeout may have applied the change. Keep a handle until verified.
+                return result == .success || result == .cannotComplete
+            }, released: { app.isTerminated })
+        }
+    }
+}
+
+/// Observe only while a group is tucked. A manual unhide or quit can
+/// retire application handles without touching any user windows.
+private final class ShelfNotifications {
+    private let center = NSWorkspace.shared.notificationCenter
+    private var tokens: [NSObjectProtocol] = []
+
+    init(changed: @escaping @MainActor () -> Void) {
+        for name in [NSWorkspace.didUnhideApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            tokens.append(center.addObserver(forName: name, object: nil, queue: .main) { _ in
+                Task { @MainActor in changed() }
             })
         }
     }
+
+    deinit { for token in tokens { center.removeObserver(token) } }
 }
 
 @MainActor @Observable
@@ -84,50 +126,116 @@ final class WindowShelf {
     private(set) var busy = false
     var warning = ""
     @ObservationIgnored var availability: (Bool) -> Void = { _ in }
+    @ObservationIgnored var canPark: (Set<pid_t>) -> Bool = { _ in true }
+    @ObservationIgnored var mayResume: () -> Bool = { true }
+    @ObservationIgnored private var awaitingPullOut = false
+    @ObservationIgnored private var pending = Set<pid_t>()
+    @ObservationIgnored private var notifications: ShelfNotifications?
+    @ObservationIgnored private var needsReconcile = false
 
-    /// Serialize AX calls off the main thread. Keep an uncertain restore for a later retry.
+    var available: Bool { !busy && parked.isEmpty }
+
+    func overlaps(_ pids: Set<pid_t>) -> Bool {
+        !pending.isDisjoint(with: pids) || parked.contains { pids.contains($0.pid) }
+    }
+
+    /// Serialize AX calls off the main thread. Poll observations, never retry
+    /// the mutation. Bound the wait by elapsed time, including slow AX reads.
     nonisolated static func transition(_ items: [ShelfItem], parking: Bool) -> (kept: [ShelfItem], failures: Int) {
         var kept: [ShelfItem] = []
         var failures = 0
-        for item in items {
+        var seen = Set<UUID>()
+        let source: ShelfItem.Position = parking ? .visible : .parked
+        let target: ShelfItem.Position = parking ? .parked : .visible
+        for item in items where seen.insert(item.id).inserted {
             let before = item.position()
-            if before == .gone || (!parking && before == .visible) { continue }
-            guard before == (parking ? .visible : .parked) else {
+            if !parking && (before == .gone || before == .visible) { continue }
+            guard before == source else {
                 if !parking { kept.append(item) }
                 failures += 1
                 continue
             }
             let sent = item.move(parking)
+            // A rejected preflight can mean the user just hid the item.
+            // Only a submitted (including timed-out) request may claim it.
+            if parking && !sent { failures += 1; continue }
+            let deadline = ContinuousClock.now.advanced(by: .milliseconds(480))
             var after = item.position()
-            for _ in 0..<12 where after == before {
+            while (after == source || after == .unknown) && ContinuousClock.now < deadline {
                 Thread.sleep(forTimeInterval: 0.04)
                 after = item.position()
             }
-            if after == .gone { continue }
-            if after == .parked || (after == .unknown && (sent || !parking)) || (parking && sent) { kept.append(item) }
-            if after != (parking ? .parked : .visible) { failures += 1 }
+            if after == .gone {
+                if parking { failures += 1 }
+                continue
+            }
+            if parking || after != .visible { kept.append(item) }
+            if after != target { failures += 1 }
         }
         return (kept, failures)
     }
 
+    func reconcile() {
+        if awaitingPullOut { return }
+        if busy { needsReconcile = true; return }
+        let remaining = parked.filter { !$0.released() }
+        guard parked.count != remaining.count else { return }
+        if remaining.isEmpty && !mayResume() {
+            // Keep the row actionable, but relinquish ownership. A later
+            // manual hide belongs to the user and must never be undone.
+            notifications = nil
+            awaitingPullOut = true
+            warning = "Pull out to resume desktop control."
+            return
+        }
+        parked = remaining
+        if parked.isEmpty {
+            notifications = nil
+            warning = ""
+            availability(true)
+        }
+    }
+
     func change(_ selection: [ShelfItem]? = nil) {
         guard !busy, selection == nil || parked.isEmpty else { return }
+        if selection == nil && awaitingPullOut {
+            awaitingPullOut = false
+            parked = []
+            warning = ""
+            availability(true)
+            return
+        }
         let items = selection ?? parked
         guard !items.isEmpty else { return }
+        let parking = selection != nil
+        let pids = Set(items.map(\.pid))
+        if parking && !canPark(pids) {
+            warning = "Window group unavailable. Choose again."
+            return
+        }
+        pending = pids
         busy = true
         warning = ""
         availability(false)
-        let parking = selection != nil
+        if notifications == nil {
+            notifications = ShelfNotifications { [weak self] in self?.reconcile() }
+        }
         Task {
             let result = await Task.detached(priority: .userInitiated) {
                 Self.transition(items, parking: parking)
             }.value
             parked = result.kept
+            pending.removeAll()
             if result.failures > 0 {
                 warning = parking ? "Some items couldn’t be minimized." : "Some items are still hidden. Retry Pull out."
             }
             busy = false
+            if parked.isEmpty { notifications = nil }
             availability(parked.isEmpty)
+            if needsReconcile {
+                needsReconcile = false
+                reconcile()
+            }
         }
     }
 }

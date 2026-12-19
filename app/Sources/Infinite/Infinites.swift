@@ -8,8 +8,20 @@ final class InfiniteSession: Identifiable {
     let model = AppModel()
     let shelf = WindowShelf()
     @ObservationIgnored let host = HostProcess()
-    @ObservationIgnored lazy var panel = PanelController(model: model)
-    @ObservationIgnored lazy var settings = SettingsController(model: model)
+    @ObservationIgnored private var existingPanel: PanelController?
+    @ObservationIgnored private var existingSettings: SettingsController?
+    var panel: PanelController {
+        if let existingPanel { return existingPanel }
+        let controller = PanelController(model: model)
+        existingPanel = controller
+        return controller
+    }
+    var settings: SettingsController {
+        if let existingSettings { return existingSettings }
+        let controller = SettingsController(model: model)
+        existingSettings = controller
+        return controller
+    }
     @ObservationIgnored var overlay: OverlayController?
     @ObservationIgnored var restarts = 0
     @ObservationIgnored var closed = false
@@ -19,7 +31,7 @@ final class InfiniteSession: Identifiable {
     var label: String { "Infinite \(number)" }
     var awaiting: Bool { model.needsUser || !model.desktopWait.isEmpty }
     var canClose: Bool {
-        !model.isRunning && !model.listening && model.loginPending == nil && !shelf.busy && shelf.parked.isEmpty
+        !closed && !awaiting && !model.isRunning && !model.listening && model.loginPending == nil && shelf.available
     }
 
     var activity: String {
@@ -34,10 +46,17 @@ final class InfiniteSession: Identifiable {
         return model.hostState == .starting ? "Starting" : "Ready"
     }
 
+    func dismissWindows() {
+        existingPanel?.dismiss()
+        existingSettings?.close()
+    }
+
     func shutdown() {
+        guard !closed else { return }
         closed = true
-        panel.dismiss()
-        settings.close()
+        dismissWindows()
+        shelf.availability = { _ in }
+        shelf.canPark = { _ in false }
         host.onExit = nil
         host.onMessage = nil
         host.stop()
@@ -57,27 +76,47 @@ final class Infinites {
         let first = InfiniteSession(number: 1)
         selected = first
         sessions = [first]
+        configure(first)
+    }
+
+    // The picker is just a snapshot. Reserve PIDs on the main actor before
+    // yielding to AX, including when several sessions submit stale choices.
+    private func configure(_ session: InfiniteSession) {
+        session.shelf.mayResume = { [weak session] in
+            guard let session else { return false }
+            return !session.closed && !session.model.isRunning && !session.awaiting
+        }
+        session.shelf.canPark = { [weak self, weak session] pids in
+            guard let self, let session, !session.closed, !session.model.needsUser,
+                  !session.model.listening, self.sessions.contains(where: { $0 === session }) else { return false }
+            return !self.sessions.contains { $0 !== session && $0.shelf.overlaps(pids) }
+        }
     }
 
     func add() -> InfiniteSession {
         sequence += 1
         let next = InfiniteSession(number: sequence)
         sessions.append(next)
+        configure(next)
         return next
     }
 
     func select(_ session: InfiniteSession) {
-        guard !selected.model.listening, selected !== session, sessions.contains(where: { $0 === session }) else { return }
-        selected.panel.dismiss()
-        selected.settings.close()
+        guard !selected.model.listening, !session.closed, selected !== session,
+              sessions.contains(where: { $0 === session }) else { return }
+        selected.dismissWindows()
         selected.host.send(["type": "desktop", "available": false])
         selected = session
-        session.host.send(["type": "desktop", "available": session.shelf.parked.isEmpty && !session.shelf.busy])
+        session.host.send(["type": "desktop", "available": session.shelf.available])
     }
 
     func close(_ session: InfiniteSession) {
         guard sessions.count > 1, session.canClose, sessions.contains(where: { $0 === session }) else { return }
-        if selected === session, let next = sessions.first(where: { $0 !== session }) { select(next) }
+        if selected === session {
+            guard let next = sessions.first(where: { $0 !== session && !$0.closed }) else { return }
+            select(next)
+            guard selected === next else { return }
+        }
         sessions.removeAll { $0 === session }
         session.shutdown()
     }
