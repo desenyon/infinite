@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import Security
 import Testing
 @testable import Infinite
@@ -82,4 +84,79 @@ import Testing
     Drafts.resumeAfterGrant(previous: false, granted: true, voice: voice)
     Drafts.resumeAfterGrant(previous: false, granted: true, voice: voice)
     #expect(voice.enabled && inputs == 1)
+}
+
+@MainActor @Test func settingsDisplayCoverage() {
+    let sizes = [CGRect(x: 0, y: 0, width: 3440, height: 1410),
+                 CGRect(x: 3440, y: 109, width: 1512, height: 950),
+                 CGRect(x: -1080, y: -192, width: 1080, height: 1890)]
+    for area in sizes {
+        let size = SettingsController.defaultSize
+        let frame = DisplayLayout.window(in: area, requested: size, center: area.midX, top: area.midY + size.height / 2)
+        #expect(frame.size == size && area.contains(frame))
+        #expect(abs(frame.midX - area.midX) <= 0.5 && abs(frame.midY - area.midY) <= 0.5)
+    }
+    #expect(Set(SettingsPage.allCases.map(\.symbol)).count == SettingsPage.allCases.count)
+    for page in SettingsPage.allCases {
+        #expect(NSImage(systemSymbolName: page.symbol, accessibilityDescription: nil) != nil)
+    }
+}
+
+/// Render real AppKit controls in an offscreen window using synthetic accounts.
+@MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["INFINITE_RENDER_SETTINGS"] != nil))
+func settingsRenderAllPages() async throws {
+    _ = NSApplication.shared
+    let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["INFINITE_RENDER_SETTINGS"]!)
+    let suite = UUID().uuidString
+    let store = try #require(UserDefaults(suiteName: suite))
+    defer { store.removePersistentDomain(forName: suite) }
+    store.set(true, forKey: "handsOffNavigation")
+    let model = AppModel()
+    model.version = "0.1.0"
+    model.microphoneGranted = true
+    model.axTrusted = true
+    model.screenTrusted = false
+    model.accounts = [
+        AccountInfo(id: "chatgpt", label: "ChatGPT", kind: "subscription", detail: "", connected: true, who: "tester@example.org"),
+        AccountInfo(id: "openrouter", label: "OpenRouter", kind: "account", detail: "Use account credits", connected: false, who: "")
+    ]
+    model.modelChoices = ["auto": "Automatic"]
+    model.keyed = []
+    // Use the test host's default provider slot as the selected mock
+    // account. Assigning model.provider would write shared preferences.
+    model.providers = [("native", "ChatGPT"), ("anthropic", "Anthropic"),
+                       ("openai", "OpenAI"), ("openrouter", "OpenRouter"), ("ollama", "Ollama"),
+                       ("lmstudio", "LM Studio"), ("vllm", "vLLM")].map { id, label in
+        ProviderInfo(id: id, label: label, model: "Automatic", ready: ["native", "chatgpt"].contains(id),
+                     local: false, keyEnv: nil, note: "")
+    }
+    for size in [SettingsController.defaultSize, CGSize(width: 416, height: 600)] {
+        for page in SettingsPage.allCases {
+            let drafts = Drafts()
+            drafts.model = [:]
+            drafts.cascade = [:]
+            drafts.maxCost = ""
+            drafts.page = page
+            let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless],
+                                  backing: .buffered, defer: false)
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.isReleasedWhenClosed = false
+            let app = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications/Infinite.app")
+            let settings = SettingsView(model: model, drafts: drafts, appURL: app,
+                                        hostURL: app.appendingPathComponent("Contents/Resources/runtime/infinite"))
+            let host = NSHostingView(rootView: settings.defaultAppStorage(store))
+            host.sizingOptions = []
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(80))
+            host.layoutSubtreeIfNeeded()
+            let bounds = host.bounds
+            #expect(bounds.size == size)
+            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: bounds))
+            host.cacheDisplay(in: bounds, to: bitmap)
+            let png = try #require(bitmap.representation(using: .png, properties: [:]))
+            try png.write(to: folder.appendingPathComponent("\(page.rawValue)-\(Int(size.width)).png"))
+            window.close()
+        }
+    }
 }

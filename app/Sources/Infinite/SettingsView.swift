@@ -5,6 +5,8 @@ import SwiftUI
 @MainActor
 final class SettingsController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
+    static let defaultSize = CGSize(width: 800, height: 704)
+    static let minimumSize = CGSize(width: 416, height: 420)
     private let model: AppModel
 
     private let drafts = Drafts()
@@ -26,9 +28,11 @@ final class SettingsController: NSObject, NSWindowDelegate {
 
     func show() {
         if window == nil {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 700),
-                             styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
+            let w = NSWindow(contentRect: NSRect(origin: .zero, size: Self.defaultSize),
+                             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
             w.delegate = self
+            w.minSize = Self.minimumSize
+            w.collectionBehavior = [.fullScreenAuxiliary]
             w.title = "Infinite Settings"
             w.titlebarAppearsTransparent = true
             w.titleVisibility = .hidden
@@ -42,12 +46,14 @@ final class SettingsController: NSObject, NSWindowDelegate {
             window = w
         }
         if let area = NSScreen.workingDisplay?.companionArea, let window, !window.isVisible {
-            let rect = DisplayLayout.window(in: area, requested: CGSize(width: 620, height: 700),
-                                            center: area.midX, top: area.midY + 350)
+            let size = window.frame.size
+            let rect = DisplayLayout.window(in: area, requested: size,
+                                            center: area.midX, top: area.midY + size.height / 2)
             window.setFrame(rect, display: true)
         }
         drafts.checkPermissions(model)
-        if window?.isVisible != true || !model.microphoneGranted || !model.axTrusted { drafts.page = .voice }
+        if !model.microphoneGranted || !model.axTrusted { drafts.page = .voice }
+        if window?.isMiniaturized == true { window?.deminiaturize(nil) }
         model.send(["type": "accounts"])
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
@@ -59,6 +65,15 @@ enum SettingsPage: String, CaseIterable {
     case accounts = "Accounts"
     case models = "Models"
     case agent = "Agent"
+
+    var symbol: String {
+        switch self {
+        case .voice: return "waveform"
+        case .accounts: return "person.crop.circle"
+        case .models: return "square.stack.3d.up"
+        case .agent: return "slider.horizontal.3"
+        }
+    }
 }
 
 private enum CompactSettings: EnvironmentKey { static let defaultValue = false }
@@ -116,12 +131,15 @@ final class Drafts {
 }
 
 struct SettingsView: View {
+    @AppStorage("handsOffNavigation") private var handsOffNavigation = false
     @AppStorage("keepPanel") private var keepPanel = false
     @AppStorage("allowCode") private var allowCode = false
     @AppStorage("allowPointer") private var allowPointer = false
     @AppStorage("shareWindow") private var shareWindow = false
     let model: AppModel
     let drafts: Drafts
+    var appURL = Bundle.main.bundleURL
+    var hostURL = HostProcess.locate()
 
     static let strongHint: [String: String] = ["anthropic": "claude-sonnet-5-5", "openai": "gpt-6.1-sol",
                                                 "chatgpt": "gpt-6.1-sol", "openrouter": "anthropic/claude-sonnet-5.5",
@@ -129,136 +147,191 @@ struct SettingsView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private let ice = Color(hex: 0xA9C7FF)
+
     var body: some View {
         GeometryReader { bounds in
-            let compact = bounds.size.width < 530
-            let margin: CGFloat = compact ? 16 : 28
-            VStack(spacing: 0) {
-                HStack(spacing: 10) {
-                    Astra().frame(width: 38, height: 24)
-                    Text("Settings").font(.system(size: 19, weight: .semibold))
-                    Spacer()
-                    Text("Infinite \(model.version)").font(.system(size: 12)).foregroundStyle(Theme.dim)
+            let sidebar = bounds.size.width >= 688
+            let panelWidth = bounds.size.width - (sidebar ? 184 : 0)
+            let compact = panelWidth < 500
+            HStack(spacing: 0) {
+                if sidebar {
+                    navigationRail
+                    Rectangle().fill(Theme.hair).frame(width: 1)
                 }
-                .padding(.top, 28).padding(.bottom, 12)
-                .padding(.horizontal, margin)
-                HStack(spacing: 0) {
-                    ForEach(Array(SettingsPage.allCases.enumerated()), id: \.element) { i, page in
-                        let selected = drafts.page == page
-                        let key = Character(String(i + 1))
-                        Button {
-                            drafts.page = page
-                        } label: {
-                            Text(page.rawValue)
-                                .font(.system(size: compact ? 12 : 13, weight: .medium))
-                                .foregroundStyle(selected ? Theme.text : Theme.dim)
-                                .frame(maxWidth: .infinity, minHeight: 36)
-                                .contentShape(Rectangle())
-                                .overlay(alignment: .bottom) {
-                                    if selected { Rectangle().fill(Color(hex: 0xA9C7FF)).frame(height: 2) }
-                                }
-                        }
-                        .buttonStyle(.plain)
-                        .keyboardShortcut(KeyEquivalent(key), modifiers: .command)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                        .help("\(page.rawValue)  ⌘\(i + 1)")
+                VStack(alignment: .leading, spacing: 0) {
+                    if !sidebar {
+                        HStack(spacing: 4) { tabs(horizontal: true) }
+                            .padding(.horizontal, 12).padding(.top, 36).padding(.bottom, 12)
+                            .background(Color(hex: 0x141518))
+                        Hairline()
                     }
-                }.padding(.horizontal, margin)
-                Hairline()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 24) {
-                        switch drafts.page {
-                        case .voice: voiceOptions
-                        case .accounts: accounts
-                        case .models: models
-                        case .agent: agentOptions
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 20) {
+                            Text(drafts.page.rawValue)
+                                .font(.system(size: 22, weight: .semibold))
+                                .accessibilityAddTraits(.isHeader)
+                            switch drafts.page {
+                            case .voice: voiceOptions
+                            case .accounts: accounts
+                            case .models: models
+                            case .agent: agentOptions
+                            }
                         }
+                        .frame(maxWidth: 672, alignment: .leading)
+                        .padding(.horizontal, compact ? 16 : 28)
+                        .padding(.top, sidebar ? 40 : 20)
+                        .padding(.bottom, 24)
+                        .frame(maxWidth: .infinity)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, margin).padding(.vertical, 20)
+                    .id(drafts.page)
+                    .transition(.opacity)
+                    .environment(\.compactSettings, compact)
                 }
-                .id(drafts.page)
-                .environment(\.compactSettings, compact)
             }
         }
+        .ignoresSafeArea()
         .foregroundStyle(Theme.text)
-        .background(Color(hex: 0x101113))
+        .background(Color(hex: 0x101114))
         .environment(\.colorScheme, .dark)
-        .tint(Color(hex: 0xA9C7FF))
-        .animation(reduceMotion ? nil : Theme.quick, value: drafts.page)
+        .toggleStyle(SwitchToggleStyle(tint: ice))
+        .tint(ice)
         .onChange(of: Voice.shared.armed) { drafts.checkPermissions(model) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             drafts.checkPermissions(model)
         }
     }
 
+    private var navigationRail: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Astra().frame(width: 40, height: 24)
+                Text("Infinite").font(.system(size: 17, weight: .semibold))
+            }
+            .padding(.top, 40).padding(.horizontal, 8).padding(.bottom, 24)
+            VStack(spacing: 4) { tabs(horizontal: false) }
+            Spacer(minLength: 20)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Hold to speak").font(.system(size: 12)).foregroundStyle(Theme.dim)
+                HStack(spacing: 4) {
+                    Keycap(text: "⌥")
+                    Keycap(text: "Space")
+                }
+                if !model.version.isEmpty {
+                    Text("Infinite \(model.version)").font(.system(size: 11))
+                        .foregroundStyle(Theme.faint).padding(.top, 12)
+                }
+            }.padding(.horizontal, 12).padding(.bottom, 20)
+        }
+        .padding(.horizontal, 12).frame(width: 184)
+        .background(Color(hex: 0x17181B))
+    }
+
+    private func tabs(horizontal: Bool) -> some View {
+        ForEach(Array(SettingsPage.allCases.enumerated()), id: \.element) { index, page in
+            let selected = drafts.page == page
+            Button {
+                withAnimation(reduceMotion ? nil : Theme.quick) { drafts.page = page }
+            } label: {
+                HStack(spacing: 8) {
+                    if !horizontal {
+                        Image(systemName: page.symbol).font(.system(size: 14))
+                            .frame(width: 20).accessibilityHidden(true)
+                    }
+                    Text(page.rawValue).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                    if !horizontal {
+                        Spacer(minLength: 4)
+                        Text("⌘\(index + 1)").font(.system(size: 11)).monospacedDigit()
+                            .foregroundStyle(selected ? ice.opacity(0.8) : Theme.faint)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .foregroundStyle(selected ? ice : Theme.dim)
+                .padding(.horizontal, horizontal ? 4 : 10)
+                .frame(maxWidth: .infinity, minHeight: 36)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(SettingsTabStyle(selected: selected))
+            .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: .command)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .help("\(page.rawValue)  ⌘\(index + 1)")
+        }
+    }
+
     private func endpointHelp(_ endpoint: Voice.Endpoint) -> String {
         switch endpoint {
-        case .automatic: return "Pause to send. Click the pencil to edit first."
-        case .pause: return "Send after four seconds of quiet."
-        case .explicit: return "Click ↑ or say “send it” separately."
+        case .automatic: return "Pause to send or click the pencil to edit"
+        case .pause: return "Send after four seconds of quiet"
+        case .explicit: return "Click ↑ or say “send it” separately"
         }
     }
 
     @ViewBuilder private var voiceOptions: some View {
-        SettingsGroup(title: "Voice commands", footer: "Wake detection runs on this Mac and uses no plan tokens. Anyone nearby can start a task. Say “Hey Infinite, stop listening” to mute.") {
+        SettingsGroup(footer: "Wake detection runs locally and uses no tokens. Anyone nearby can start a request. Web and news searches open in your default browser and send the search terms to Google.") {
             let voice = Voice.shared
-            Row(title: "Hey Infinite", detail: voice.active ? "Taking a command" : voice.armed ? "Listening on this Mac" : voice.preparing ? "Starting…" : "Hold ⌥ Space to talk") {
+            Row(title: "Hey Infinite", detail: voice.active ? "Taking a command" : voice.armed ? "Listening on this Mac" : voice.preparing ? "Starting…" : "Listen for the wake phrase on this Mac") {
                 Toggle("Hey Infinite", isOn: Binding(get: { voice.enabled }, set: voice.setEnabled))
-                    .toggleStyle(.switch).labelsHidden()
+                    .labelsHidden().help("Say “Hey Infinite, stop listening” to mute")
+            }
+            RowDivider()
+            Row(title: "Hands-off navigation", detail: "Open supported apps, searches and news without asking. Voice requests still need approval for changes.") {
+                Toggle("Hands-off navigation", isOn: $handsOffNavigation)
+                    .labelsHidden().disabled(model.isRunning)
+                    .help("Turn off to review navigation. Supported background reading can open an HTTPS link you specify.")
+                    .onChange(of: handsOffNavigation) { model.sessionActive = false }
             }
             RowDivider()
             Row(title: "Send requests", detail: endpointHelp(voice.endpoint)) {
                 Picker("Send requests", selection: Binding(get: { voice.endpoint }, set: { voice.endpoint = $0 })) {
                     ForEach(Voice.Endpoint.allCases, id: \.self) { option in Text(option.rawValue).tag(option) }
-                }.labelsHidden().frame(width: 171).disabled(voice.active)
+                }.labelsHidden().fixedSize().disabled(voice.active)
             }
             RowDivider()
             Row(title: "Recognition", detail: voice.recognition == .dictation ? "Fast on-device English dictation" : "On-device English for longer turns") {
                 Picker("Recognition", selection: Binding(get: { voice.recognition }, set: { voice.recognition = $0 })) {
                     ForEach(Voice.Recognition.allCases, id: \.self) { option in Text(option.rawValue).tag(option) }
-                }.labelsHidden().frame(width: 171).disabled(voice.active || voice.preparing)
+                }.labelsHidden().fixedSize().disabled(voice.active || voice.preparing)
             }
             if let notice = voice.notice {
                 Text(notice).foregroundStyle(Theme.warn).padding(12)
             }
         }
-        SettingsGroup(title: "Permissions") {
-            PermissionRow(title: "Microphone", detail: "Voice commands and hands-free listening", granted: model.microphoneGranted) {
+        SettingsGroup(title: "Mac permissions") {
+            PermissionRow(icon: "mic", title: "Microphone", detail: "Voice commands and hands-free listening", granted: model.microphoneGranted) {
                 Task {
                     if !(await AVCaptureDevice.requestAccess(for: .audio)) { Permissions.open("Privacy_Microphone") }
                     drafts.checkPermissions(model)
                 }
             }
             RowDivider()
-            PermissionRow(title: "Accessibility", detail: "Control apps and minimize individual windows", granted: model.axTrusted) {
+            PermissionRow(icon: "accessibility", title: "Accessibility", detail: "Control apps and minimize individual windows", granted: model.axTrusted) {
                 model.axBannerDismissed = false
                 Permissions.requestAccessibility()
             }
             RowDivider()
-            PermissionRow(title: "Screen Recording", detail: "Optional for reading text from images", granted: model.screenTrusted) {
+            PermissionRow(icon: "display", title: "Screen Recording", detail: "Optional for reading text from images", granted: model.screenTrusted) {
                 Permissions.requestScreen()
             }
             RowDivider()
-            Row(title: "Running copy", detail: (Bundle.main.bundlePath as NSString).abbreviatingWithTildeInPath) {
+            Row(icon: "app", title: "Running copy", detail: (appURL.path as NSString).abbreviatingWithTildeInPath) {
                 Button("Show in Finder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                    NSWorkspace.shared.activateFileViewerSelecting([appURL])
                 }.buttonStyle(GlassButtonStyle())
             }
         }
     }
 
     @ViewBuilder private var accounts: some View {
-        SettingsGroup(title: "Accounts", footer: "ChatGPT uses your plan limits. OpenRouter spends credits. Connections are stored locally.") {
+        SettingsGroup(footer: "ChatGPT uses your plan limits. OpenRouter spends credits. Connections stay on this Mac.") {
             if let selected = model.selectedProvider {
-                Row(title: "Current provider", detail: selected.id == "demo" ? "Demo runs a scripted task." : "Used for submitted requests in this Infinite") {
-                    Picker("Current provider", selection: Binding(get: { model.provider }, set: { model.provider = $0 })) {
+                Row(title: "Current provider", detail: selected.id == "demo" ? "Demo runs a scripted task" : "For requests that need a model") {
+                    Picker("Current provider", selection: Binding(get: { selected.id }, set: { model.provider = $0 })) {
                         ForEach(model.providers.filter { $0.ready || $0.id == selected.id }) { provider in
                             Text(provider.label).tag(provider.id).disabled(!provider.ready)
                         }
                     }
                     .disabled(model.isRunning || model.loginPending != nil)
-                    .labelsHidden().frame(width: 180)
+                    .labelsHidden().frame(maxWidth: 180, alignment: .trailing)
                 }
                 RowDivider()
             }
@@ -271,29 +344,14 @@ struct SettingsView: View {
             }
             if !model.modelChoices.isEmpty {
                 RowDivider()
-                Row(title: "ChatGPT model", detail: "Available on this account") {
-                    Menu(drafts.model["chatgpt"].flatMap { model.modelChoices[$0] } ?? "Automatic") {
-                        ForEach(["auto"] + model.modelChoices.keys.filter { $0 != "auto" }.sorted(), id: \.self) { id in
-                            Button(model.modelChoices[id] ?? "Automatic") {
-                                drafts.model["chatgpt"] = id
-                                UserDefaults.standard.set(id, forKey: "model.chatgpt")
-                                model.sessionActive = false
-                                model.send(["type": "providers"])
-                            }
-                        }
-                    }.frame(width: 180).disabled(model.isRunning)
-                }
+                chatGPTModel
             }
             if model.accounts.isEmpty && model.accountError.isEmpty {
                 Row(title: "Loading…", detail: nil) { Spinner(size: 12) }
             }
-            RowDivider()
-            Row(title: "Claude", detail: model.refused["anthropic"] ?? "Add an Anthropic API key below.") {
-                Text("API key only").font(.system(size: 11.5)).foregroundStyle(Theme.faint)
-            }
         }
 
-        SettingsGroup(title: "API keys", footer: "Stored in your login Keychain. Keys exported in your shell profile are picked up automatically.") {
+        SettingsGroup(title: "API keys", footer: "Keys come from your shell or login Keychain. Claude requires an Anthropic API key.") {
             ForEach(Array(Keychain.providers.enumerated()), id: \.element) { i, id in
                 if i > 0 { RowDivider() }
                 KeyRow(id: id, model: model, drafts: drafts)
@@ -301,9 +359,30 @@ struct SettingsView: View {
         }
     }
 
+    private var chatGPTModel: some View {
+        Row(title: "ChatGPT model", detail: "Available on this account") {
+            Menu(drafts.model["chatgpt"].flatMap { model.modelChoices[$0] } ?? "Automatic") {
+                ForEach(["auto"] + model.modelChoices.keys.filter { $0 != "auto" }.sorted(), id: \.self) { id in
+                    Button(model.modelChoices[id] ?? "Automatic") {
+                        drafts.model["chatgpt"] = id
+                        UserDefaults.standard.set(id, forKey: "model.chatgpt")
+                        model.sessionActive = false
+                        model.send(["type": "providers"])
+                    }
+                }
+            }.frame(maxWidth: 180, alignment: .trailing).disabled(model.isRunning)
+        }
+    }
+
     @ViewBuilder private var models: some View {
-        SettingsGroup(title: "Models", footer: "Leave model fields empty to use the defaults. After two stalled steps, use the optional second model with the same history.") {
-            ForEach(model.providers.filter { !["demo", "native", "chatgpt"].contains($0.id) }) { p in
+        if !model.modelChoices.isEmpty {
+            SettingsGroup { chatGPTModel }
+        }
+        SettingsGroup(title: "Provider defaults", footer: "Leave a field blank for the default. After two stalled steps, Infinite can switch to the fallback model and keep the conversation.") {
+            let providers = model.providers.filter { !["demo", "native", "chatgpt"].contains($0.id) }
+            ModelHeadings()
+            ForEach(Array(providers.enumerated()), id: \.element.id) { i, p in
+                if i > 0 { RowDivider() }
                 ModelRow(p: p, drafts: drafts, model: model)
             }
             .disabled(model.isRunning)
@@ -311,7 +390,7 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var agentOptions: some View {
-        SettingsGroup(title: "Agent", footer: "~/.infinite/policy.toml adds command rules, off-limits apps and per-run limits.") {
+        SettingsGroup {
             Row(title: "Keep panel open", detail: "Show the composer while working") {
                 Toggle("Keep panel open", isOn: $keepPanel).labelsHidden()
             }
@@ -330,14 +409,15 @@ struct SettingsView: View {
                     .onChange(of: allowCode) { model.sessionActive = false }
             }
             RowDivider()
-            Row(title: "Mode", detail: "Voice always uses Confirm") {
+            Row(title: "Typed requests", detail: "Auto uses your hands-off setting. Confirm asks first.") {
                 Picker("Mode", selection: Binding(get: { model.mode }, set: { model.mode = $0 })) {
                     Text("Auto").tag("auto")
                     Text("Confirm").tag("confirm")
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 171).disabled(model.isRunning)
+                }.pickerStyle(.segmented).labelsHidden().frame(width: 152).disabled(model.isRunning)
             }
-            RowDivider()
-            Row(title: "API budget per run", detail: "Estimated in USD. Excludes ChatGPT plans.") {
+        }
+        SettingsGroup(title: "Workspace", footer: "~/.infinite/policy.toml adds command rules, off-limits apps and per-run limits.") {
+            Row(title: "API budget per run", detail: "Estimated in USD, excluding ChatGPT plans") {
                 HStack(spacing: 4) {
                     Text("$").foregroundStyle(Theme.faint)
                     Field(text: Binding(get: { drafts.maxCost }, set: { drafts.updateBudget($0) }),
@@ -362,7 +442,7 @@ struct SettingsView: View {
             }
         }
 
-        Text(HostProcess.locate()?.path.replacingOccurrences(of: NSHomeDirectory(), with: "~") ?? "backend not found")
+        Text(hostURL?.path.replacingOccurrences(of: NSHomeDirectory(), with: "~") ?? "backend not found")
             .font(Theme.mono(10.5)).foregroundStyle(Theme.ghost).lineLimit(1).truncationMode(.middle)
             .padding(.bottom, 20)
     }
@@ -381,17 +461,36 @@ struct SettingsView: View {
 
 // MARK: - Building blocks
 
+private struct SettingsTabStyle: ButtonStyle {
+    let selected: Bool
+    private let hover = State(initialValue: false)
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(selected ? Color(hex: 0xA9C7FF, 0.14) : hover.wrappedValue ? Theme.cardHi : .clear))
+            .opacity(configuration.isPressed ? 0.75 : 1)
+            .onHover { hover.wrappedValue = $0 }
+    }
+}
+
 private struct SettingsGroup<Content: View>: View {
-    let title: String
+    var title = ""
     var footer: String? = nil
     @ViewBuilder var content: () -> Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            if !title.isEmpty {
+                Text(title).font(.system(size: 14, weight: .medium)).accessibilityAddTraits(.isHeader)
+            }
             VStack(alignment: .leading, spacing: 0) { content() }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16).padding(.vertical, 4)
+                .background(Color(hex: 0x1D1E22), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             if let footer {
-                Text(footer).font(.system(size: 12)).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
+                Text(footer).font(.system(size: 12.5)).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
+                    .lineSpacing(2)
             }
         }
     }
@@ -402,26 +501,27 @@ private struct RowDivider: View {
 }
 
 private struct Row<Trailing: View>: View {
+    var icon: String? = nil
     let title: String
     let detail: String?
     @ViewBuilder var trailing: () -> Trailing
-    @Environment(\.compactSettings) private var compact
-
     var body: some View {
-        let layout = compact ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-                             : AnyLayout(HStackLayout(spacing: 12))
-        layout {
+        HStack(spacing: 12) {
+            if let icon {
+                Image(systemName: icon).font(.system(size: 15))
+                    .foregroundStyle(Theme.dim).frame(width: 20).accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.text)
                 if let detail, !detail.isEmpty {
-                    Text(detail).font(.system(size: 12)).foregroundStyle(Theme.dim)
+                    Text(detail).font(.system(size: 12.5)).foregroundStyle(Theme.dim)
                         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }
             }
-            if !compact { Spacer(minLength: 8) }
+            Spacer(minLength: 0)
             trailing()
         }
-        .padding(.vertical, 9)
+        .padding(.vertical, 10)
     }
 }
 
@@ -529,9 +629,12 @@ private struct KeyRow: View {
         layout {
             VStack(alignment: .leading, spacing: 2) {
                 Text(name).font(.system(size: 13, weight: .medium))
-                Text(has ? "Stored in Keychain" : (p?.ready == true ? "From your shell" : (p?.keyEnv ?? "API key")))
-                    .font(.system(size: 11.5)).foregroundStyle(Theme.dim)
-            }.frame(width: compact ? nil : 150, alignment: .leading)
+                if has || p?.ready == true {
+                    Text(has ? "Stored in Keychain" : "From your shell")
+                        .font(.system(size: 12)).foregroundStyle(Theme.dim)
+                }
+            }.frame(width: compact ? nil : 120, alignment: .leading)
+                .help(p?.keyEnv ?? name)
             HStack(spacing: 8) {
                 Field(text: Binding(get: { drafts.keys[id] ?? "" }, set: {
                     drafts.keys[id] = $0
@@ -569,6 +672,23 @@ private struct KeyRow: View {
     }
 }
 
+private struct ModelHeadings: View {
+    @Environment(\.compactSettings) private var compact
+
+    var body: some View {
+        if !compact {
+            HStack(spacing: 12) {
+                Text("Provider").frame(width: 104, alignment: .leading)
+                Text("Model").frame(maxWidth: .infinity, alignment: .leading)
+                Text("Fallback model").frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .font(.system(size: 12)).foregroundStyle(Theme.dim)
+            .padding(.vertical, 8)
+            RowDivider()
+        }
+    }
+}
+
 private struct ModelRow: View {
     let p: ProviderInfo
     let drafts: Drafts
@@ -583,14 +703,14 @@ private struct ModelRow: View {
                 .foregroundStyle(p.ready ? Theme.text : Theme.dim)
                 .frame(width: compact ? nil : 104, alignment: .leading)
             modelField("Model", prompt: p.model, cascade: false)
-            modelField("Escalate to", prompt: SettingsView.strongHint[p.id] ?? "Optional", cascade: true)
+            modelField("Fallback model", prompt: SettingsView.strongHint[p.id] ?? "Optional", cascade: true)
         }
         .padding(.vertical, 8)
     }
 
     private func modelField(_ label: String, prompt: String, cascade: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.system(size: 11)).foregroundStyle(Theme.dim)
+            if compact { Text(label).font(.system(size: 12)).foregroundStyle(Theme.dim) }
             Field(text: Binding(get: { (cascade ? drafts.cascade[p.id] : drafts.model[p.id]) ?? "" }, set: { value in
                 if cascade { drafts.cascade[p.id] = value }
                 else { drafts.model[p.id] = value }
@@ -604,19 +724,20 @@ private struct ModelRow: View {
 }
 
 private struct PermissionRow: View {
+    let icon: String
     let title: String
     let detail: String
     let granted: Bool
     let action: () -> Void
 
     var body: some View {
-        Row(title: title, detail: detail) {
+        Row(icon: icon, title: title, detail: detail) {
             if granted {
                 HStack(spacing: 5) {
                     Image(systemName: "checkmark").font(.system(size: 9.5, weight: .bold))
                     Text("Granted")
                 }
-                .font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.ok)
+                .font(.system(size: 12, weight: .medium)).foregroundStyle(Color(hex: 0x89D7B1))
             } else {
                 Button("Grant…", action: action).buttonStyle(GlassButtonStyle(prominent: true))
                     .accessibilityLabel("Grant \(title) access")
