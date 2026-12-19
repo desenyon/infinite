@@ -135,7 +135,7 @@ def _fill(a: Action, ctx: Context) -> Result:
     field = locate(page, a.args[:-1])
     field.fill(a.args[-1], timeout=10_000)
     if field.input_value(timeout=2000) != a.args[-1]:
-        return Result("fill uncertain, inspect current field", ok=False)
+        return Result("fill uncertain, inspect current field", ok=False, uncertain=True)
     return Result("filled", verified=True)
 
 

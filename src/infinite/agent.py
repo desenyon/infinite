@@ -183,6 +183,10 @@ class Agent:
                                      "images": len(r.images), "verified": r.verified})
                 if r.ok and r.replay:
                     trajectory.append(r.replay)
+                if r.denied:
+                    final = ("denied", r.text)
+                if r.uncertain:
+                    final = ("uncertain", r.text)
                 if not r.ok:
                     failed = True
                     abort.set()
@@ -247,6 +251,9 @@ class Agent:
         self.registry.ctx.state.pop("pointer", None)
         cont = follow_up and self.session is not None
         if not cont:
+            self.registry.ctx.state.pop("objects", None)
+            if self.turns:
+                self.registry.ctx.state.pop("ax", None)
             self.provider = self.base_provider
         from .tools.objects import resolve_request
         direct = self.provider.name != "demo" and resolve_request(task)
@@ -273,7 +280,13 @@ class Agent:
         if direct:
             self.emit("action", {"index": 1, "command": direct.raw})
             result = self.registry.execute(direct)
-            status = "interrupted" if self.cancel.is_set() else "done" if result.verified else "error"
+            status = "done" if result.verified else "error"
+            if result.denied:
+                status = "denied"
+            if result.uncertain:
+                status = "uncertain"
+            elif self.cancel.is_set():
+                status = "interrupted"
             answer = result.text
             ledger.result(1, direct.raw, result.ok, 0, 0, answer, verified=result.verified)
             ledger.event("native", operation=direct.name, verified=result.verified)
@@ -313,6 +326,13 @@ class Agent:
                                        "context": ctx_est})
                 # Store only the commands: prose and scratch notes never cost tokens again.
                 stored = "\n".join(a.raw for a in out.actions)
+                if out.final and out.final[0] in {"uncertain", "denied"}:
+                    history.add_assistant(stored)
+                    history.add_results(out.blocks, "Stop. Do not retry without a new request and inspection.")
+                    status, answer = out.final
+                    if self.cancel.is_set() and status == "denied":
+                        status, answer = "interrupted", "stopped by user"
+                    break
                 if out.final:
                     stored = (stored + "\n" if stored else "") + f"{out.final[0]} {out.final[1]}".rstrip()
                 history.add_assistant(stored or out.comp.text.strip()[:300] or "(empty)")

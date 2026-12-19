@@ -335,7 +335,7 @@ private struct AccountRow: View {
                 if account.id == "chatgpt" {
                     Button("Different account") { model.connect(account.id, new: true) }.buttonStyle(GlassButtonStyle())
                 }
-                Button("Connect") { model.connect(account.id) }.buttonStyle(GlassButtonStyle(prominent: true)).transition(.opacity)
+                Button(account.id == "chatgpt" ? "Continue with ChatGPT" : "Connect") { model.connect(account.id) }.buttonStyle(GlassButtonStyle(prominent: true)).transition(.opacity)
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 11)

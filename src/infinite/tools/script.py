@@ -201,7 +201,7 @@ def _osa_cmd(lang: str):
             cmd = sh if isinstance(sh, str) else sh[1]
             denied = ctx.guard(cmd)
             if denied:
-                return Result(denied, ok=False)
+                return Result(denied, ok=False, denied=True)
         ok, out = run_osa(script, lang)
         text, raw = ctx.fit(out or "(ok)")
         return Result(text, ok=ok, raw_tokens=raw)

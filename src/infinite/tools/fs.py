@@ -8,7 +8,7 @@ import tempfile
 
 from .. import tokens
 from ..dsl import Action
-from . import Context, Result, Tool, Toolset, UsageError
+from . import Context, Result, Tool, Toolset, UncertainEffect, UsageError
 
 IGNORE = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache",
           ".tox", "dist", "build", ".next", ".cache", "target", ".idea", ".DS_Store", ".infinite"}
@@ -122,7 +122,27 @@ def _version(path):
     return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns
 
 
-def _replace(ctx, path, version, text):
+def destination(path):
+    """Capture both a potentially absent leaf and its nearest existing parent."""
+    path = os.path.abspath(path)
+    folder = os.path.dirname(path)
+    while not os.path.exists(folder):
+        folder = os.path.dirname(folder)
+    parent = os.stat(folder)
+    return path, os.path.realpath(path), parent.st_dev, parent.st_ino, _version(path)
+
+
+def _review(ctx, action, path):
+    target = destination(path)
+    if ctx.confirm:
+        ctx.require_review(action.raw + "\nDestination · " + target[1], "confirm")
+    if ctx.cancelled() or destination(path) != target:
+        raise UsageError("destination changed during review")
+    return target
+
+
+def _replace(ctx, path, target, text):
+    version = target[-1]
     data = text.encode()
     with tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False) as staged:
         try:
@@ -130,7 +150,7 @@ def _replace(ctx, path, version, text):
             staged.flush()
             if version:
                 shutil.copymode(path, staged.name)
-            if ctx.cancelled() or _version(path) != version:
+            if ctx.cancelled() or destination(path) != target:
                 raise UsageError("cancelled or destination changed")
             if version:
                 os.replace(staged.name, path)
@@ -141,16 +161,22 @@ def _replace(ctx, path, version, text):
                 os.unlink(staged.name)
     with open(path, "rb") as f:
         if f.read(len(data) + 1) != data:
-            raise UsageError("write uncertain, inspect before retrying")
+            raise UncertainEffect("write could not be verified")
 
 
 def _write(a: Action, ctx: Context) -> Result:
     if not a.args or a.body is None:
         raise UsageError("needs a heredoc body")
     path = _path(ctx, a.args[0])
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    target = _review(ctx, a, path)
+    if not os.path.isdir(os.path.dirname(path)):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        created = destination(path)
+        if created[1] != target[1] or created[-1] is not None:
+            raise UsageError("destination changed")
+        target = created
     body = a.body if a.body.endswith("\n") else a.body + "\n"
-    _replace(ctx, path, _version(path), body)
+    _replace(ctx, path, target, body)
     return Result(f"wrote {a.args[0]} ({body.count(chr(10))} lines)", verified=True)
 
 
@@ -182,7 +208,7 @@ def _edit(a: Action, ctx: Context) -> Result:
     if not a.args or a.body is None:
         raise UsageError("needs a heredoc body")
     path = _path(ctx, a.args[0])
-    version = _version(path)
+    target = _review(ctx, a, path)
     with open(path, newline="") as f:
         src = f.read()
     hunks = parse_hunks(a.body)
@@ -199,7 +225,7 @@ def _edit(a: Action, ctx: Context) -> Result:
             src = src.replace(old, new, 1)
         removed += old.count("\n") + bool(old)
         added += new.count("\n") + bool(new)
-    _replace(ctx, path, version, src)
+    _replace(ctx, path, target, src)
     return Result(f"edited {a.args[0]}: {len(hunks)} hunk(s)", verified=True)
 
 

@@ -550,8 +550,13 @@ def _press(a: Action, ctx: Context) -> Result:
         raise UsageError()
     el, key, app = _target(ctx, a.args[0], "press")
     for action in ("AXPress", "AXConfirm", "AXPick", "AXShowMenu"):
-        if AS.AXUIElementPerformAction(el, action) == 0:
+        if ctx.cancelled():
+            return Result("cancelled", ok=False)
+        status = AS.AXUIElementPerformAction(el, action)
+        if status == 0:
             return Result(f"pressed{_after(ctx, app)}", replay=f"ax press @{key}")
+        if status != -25206:  # kAXErrorActionUnsupported is the only safe fallback
+            return Result(f"AX press uncertain ({status}), inspect before retrying", ok=False, uncertain=True)
     return Result("press failed (element has no press action); try `ax focus` + `ax key return`", ok=False)
 
 
@@ -565,10 +570,12 @@ def _set(a: Action, ctx: Context) -> Result:
     if len(a.args) == 2:
         text = a.args[1]
     err = AS.AXUIElementSetAttributeValue(el, "AXValue", text)
+    if err == -25204:
+        return Result("AX set timed out, inspect before retrying", ok=False, uncertain=True)
     if err != 0:
         return Result(f"set failed (AX error {err}); try `ax focus {a.args[0]}` then `ax type`", ok=False)
     if _get(el, "AXValue") != text:
-        return Result("set uncertain, inspect current value", ok=False)
+        return Result("set uncertain, inspect current value", ok=False, uncertain=True)
     return Result(f"set{_after(ctx, app, 0.15)}", verified=True)
 
 
@@ -605,43 +612,57 @@ def _osa(script: str) -> str:
     return p.stdout.strip()
 
 
-def _activate(app: str | None):
-    if app:
-        _find_app(app).activateWithOptions_(1 << 1)
-        time.sleep(0.15)
-
-
 def keystroke_script(combo: str) -> str:
     *mods, key = combo.lower().split("+") if combo not in ("+",) else ("+",)
-    using = ", ".join(MODS[m] for m in mods if m in MODS)
+    if any(m not in MODS for m in mods) or (key not in KEYCODES and (len(key) != 1 or not key.isprintable())):
+        raise UsageError("invalid key combination")
+    key = key.replace(chr(92), chr(92) * 2).replace('"', chr(92) + '"')
+    using = ", ".join(MODS[m] for m in mods)
     using = f" using {{{using}}}" if using else ""
     if key in KEYCODES:
         return f'tell application "System Events" to key code {KEYCODES[key]}{using}'
     return f'tell application "System Events" to keystroke "{key}"{using}'
 
 
+def _input_target(ctx):
+    app = _find_app(None)
+    name = app.localizedName()
+    ctx.app_guard(name)
+    root = _app_el(app)
+    win = _get(root, "AXFocusedWindow")
+    field = _get(root, "AXFocusedUIElement")
+    if win is None or field is None:
+        raise UsageError("no identifiable focused window and control")
+    return name, app.processIdentifier(), win, field, _get(win, "AXTitle"), _get(field, "AXRole")
+
+
+def _review_input(ctx, a, commands, app=None):
+    target = _input_target(ctx)
+    if app and _find_app(app).processIdentifier() != target[1]:
+        raise UsageError("target app is not frontmost")
+    ctx.require_review(f"{target[0]} · {target[4]} · {target[5]}\n{a.raw}", "foreground")
+    for command in commands:
+        if ctx.cancelled() or _input_target(ctx) != target:
+            raise UsageError("focused target changed")
+        _osa(command)
+    return target[0]
+
+
 def _key(a: Action, ctx: Context) -> Result:
-    if not a.args:
+    if not a.args or len(a.args) > 2:
         raise UsageError()
     app = a.args[1] if len(a.args) > 1 else None
-    target = _find_app(app)
-    ctx.app_guard(target.localizedName())
-    _activate(app)
-    for combo in a.args[0].split(","):
-        if target.processIdentifier() != _find_app(None).processIdentifier():
-            return Result("focus changed", ok=False)
-        _osa(keystroke_script(combo.strip()))
-    front = app or _find_app(None).localizedName()
+    commands = [keystroke_script(combo.strip()) for combo in a.args[0].split(",")]
+    front = _review_input(ctx, a, commands, app)
     return Result(f"sent {a.args[0]}{_after(ctx, front)}")
 
 
 def _type(a: Action, ctx: Context) -> Result:
     if not a.args:
         raise UsageError()
-    ctx.app_guard(_find_app(None).localizedName())
     text = a.argstr if len(a.args) > 1 else a.args[0]
     esc = text.replace("\\", "\\\\").replace('"', '\\"')
-    _osa(f'tell application "System Events" to keystroke "{esc}"')
+    _review_input(ctx, a, [f'tell application "System Events" to keystroke "{esc}"'])
     return Result(f"typed {len(text)} chars")
 
 

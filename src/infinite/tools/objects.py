@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..dsl import Action
-from . import Context, Result, Tool, Toolset, UsageError
+from . import Context, Result, Tool, Toolset, UncertainEffect, UsageError
 
 APPS = {"notes": "Notes", "reminders": "Reminders", "events": "Calendar"}
 VERBS = {"files": ("lines", "copy"), "notes": ("read", "rename"),
@@ -78,9 +78,7 @@ def file_op(ctx, node, verb, value):
             if _file(path) != node.row:
                 raise UsageError("source changed while counting")
             return f"{count + int(bool(last) and last != bytes([10]))} lines · {path.name}"
-        dest = Path(ctx.cwd) / Path(value).expanduser()
-        if dest.is_dir():
-            dest /= path.name
+        dest = Path(value)
         if dest.exists() or dest.is_symlink():
             raise UsageError("destination already exists")
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -95,7 +93,7 @@ def file_op(ctx, node, verb, value):
                 raise UsageError("source changed or cancelled")
             os.link(stage.name, dest)
             if not os.path.samefile(stage.name, dest):
-                raise UsageError("destination changed")
+                raise UncertainEffect("destination changed")
     return f"Copied {path.name} → {dest} · contents match"
 
 
@@ -162,8 +160,11 @@ def app_op(ctx, node, verb, value):
         value = datetime.date.fromisoformat(value).isoformat()
     if ctx.cancelled():
         raise UsageError("cancelled")
-    app_rows(kind, node.query, row, verb, value)
-    after = current()
+    try:
+        app_rows(kind, node.query, row, verb, value)
+        after = current()
+    except Exception as e:
+        raise UncertainEffect(str(e)) from e
     if verb == "move":
         verified = (after["start"] == value + before["start"][10:] and
                     after["duration"] == before["duration"])
@@ -172,7 +173,7 @@ def app_op(ctx, node, verb, value):
     else:
         verified = after["completed"] is True
     if not verified:
-        raise UsageError("effect uncertain, inspect before retrying")
+        raise UncertainEffect("The requested change could not be verified.")
     graph(ctx).observe(Node(kind, node.query, after))
     return f"{APPS[kind]} · {verb} · {after['name']} {after.get('start', '')}".strip()
 
@@ -184,16 +185,33 @@ def _act(a, ctx):
     node = graph(ctx).nodes.get(ref)
     if not node or verb not in VERBS[node.kind] or len(args) != int(verb in ("copy", "rename", "move")):
         raise UsageError("refresh objects and use one of the advertised operations")
-    return execute(ctx, node, verb, args[0] if args else None)
+    return execute(ctx, node, verb, args[0] if args else None, ref)
 
 
-def execute(ctx, node, verb, value):
+def execute(ctx, node, verb, value, ref=""):
     source = APPS.get(node.kind, node.kind)
     if node.kind in APPS:
         ctx.app_guard(source)
     ctx.signal("route", route=source, operation=verb, foreground=False)
-    if verb not in READS and (ctx.confirm or node.kind in APPS):
-        ctx.require_review(f"{source} · {verb} {node.row['name']}\n{node.row['parent']}\n{value or ''}", "object")
+    if verb == "copy":
+        from .fs import destination
+        dest = Path(ctx.cwd) / Path(value).expanduser()
+        if dest.is_dir():
+            dest /= node.row["name"]
+        expected = destination(dest)
+        value = str(dest)
+        if expected[-1] is not None:
+            raise UsageError("destination already exists")
+    if ctx.policy_review or (verb not in READS and (ctx.confirm or node.kind in APPS)):
+        detail = value or ""
+        if verb == "move":
+            old = datetime.datetime.fromisoformat(node.row["start"])
+            new = datetime.datetime.combine(datetime.date.fromisoformat(value), old.time())
+            duration = datetime.timedelta(milliseconds=node.row["duration"])
+            detail = f"{old.isoformat()} – {(old+duration).isoformat()}\n→ {new.isoformat()} – {(new+duration).isoformat()}"
+        ctx.require_review(f"{source} {ref} · {verb} {node.row['name']}\n{node.row['parent']}\n{detail}", "object")
+    if verb == "copy" and destination(value) != expected:
+        raise UsageError("destination changed during review")
     text = (file_op if node.kind == "files" else app_op)(ctx, node, verb, value)
     ctx.signal("evidence", route=source, operation=verb, detail=text if verb != "read" else "Read current note")
     return Result(text, observe=verb in READS, verified=True, replay="")

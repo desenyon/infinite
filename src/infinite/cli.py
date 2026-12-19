@@ -134,6 +134,15 @@ def _drive(args, provider, task: str, reg: Registry, hooks: _Hooks, use_macros: 
             task = hooks.prompt(c("36", "\n› follow-up (enter to finish) ")).strip()
             if not task:
                 break
+            if agent.base_provider.name == "native" and args.provider != "native":
+                from .tools.objects import resolve_request
+                from .providers import make
+                if not resolve_request(task):
+                    agent.provider = agent.base_provider = make(args.provider, args.model, args.base_url,
+                                                                cache_ttl=args.cache_ttl)
+                    if args.cascade:
+                        strong = make(args.provider, args.cascade, args.base_url, cache_ttl=args.cache_ttl)
+                        agent.cascade = Cascade(strong, after=args.escalate_after)
     finally:
         reg.close()
     return 0 if res and res.status == "done" else 1

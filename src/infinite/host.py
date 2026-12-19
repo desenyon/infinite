@@ -322,8 +322,11 @@ class Host:
         key = (cwd, tuple(self._toolsets(msg)), int(msg.get("context_pid") or 0), bool(msg.get("yolo")))
         with self.prep_lock:
             p, self.prepared = self.prepared, None
-        if p and p["key"] == key and time.monotonic() - p["t"] < 2:
-            return p["reg"], p["glance"]
+        if (p and p["key"] == key and time.monotonic() - p["t"] < 2
+                and p["reg"].ctx.policy == Policy.effective(self.state)
+                and p["reg"].ctx.result_budget == int(msg.get("result_budget", 1200))):
+            p["reg"].ctx.state.pop("ax", None)
+            return p["reg"], None
         if p:
             p["reg"].close()
         return None

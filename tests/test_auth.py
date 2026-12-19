@@ -196,3 +196,37 @@ def test_stream_error_cannot_apply_pending_mutation(tmp_path):
     reg = Registry(default_toolsets(), Context(cwd=str(tmp_path)))
     run = Agent(p, reg, state_dir=str(tmp_path)).run("task")
     assert run.status == "error" and not (tmp_path / "bad").exists() and run.usage.estimated
+
+
+def test_validated_identity_binds_login_attempt(monkeypatch):
+    import jwt
+    from types import SimpleNamespace
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    now = int(time.time())
+    claims = dict(iss=auth.ISSUER, aud="issued", sub="user", nonce="pending", iat=now, exp=now+60)
+    signed = jwt.encode(claims, key, algorithm="RS256")
+    monkeypatch.setattr(auth, "_endpoint", lambda _: "https://example.org/keys")
+    monkeypatch.setattr(jwt.PyJWKClient, "get_signing_key_from_jwt",
+                        lambda *_: SimpleNamespace(key=key.public_key()))
+    assert auth._identity(signed, "issued", "pending")["sub"] == "user"
+    with pytest.raises(RuntimeError):
+        auth._identity(signed, "issued", "different")
+    with pytest.raises(RuntimeError):
+        auth._identity(signed, "different", "pending")
+
+
+def test_disconnect_revokes_and_retains_registration(monkeypatch):
+    identity = {"client_id": "issued", "subject": "user"}
+    auth.save("last_registration", identity)
+    auth.save("chatgpt", dict(identity, access="access", refresh="refresh", id_token="id"))
+    monkeypatch.setattr(auth, "_endpoint", lambda _: "https://example.org/revoke")
+    requests = []
+    def revoke(url, data, timeout):
+        requests.append(data)
+        return httpx.Response(200)
+    monkeypatch.setattr(httpx, "post", revoke)
+    auth.logout("chatgpt")
+    assert requests == [dict(client_id="issued", token="refresh", token_type_hint="refresh_token")]
+    assert not auth.get("chatgpt") and auth.get("last_registration") == identity

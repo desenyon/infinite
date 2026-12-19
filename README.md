@@ -110,4 +110,4 @@ swift test --package-path app
 
 The clipboard round-trip overwrites system pasteboard contents. Run it only in a disposable environment. The offline evaluation uses real temporary files and simulated app objects. It cannot measure general desktop accuracy, provider quota or production billing.
 
-Read the [baseline audit](docs/audit/README.md), [delivery plan](docs/superpowers/plans/2026-12-18-infinite.md), [updated probes](docs/audit/native.json) and [fixture outcomes](docs/audit/evaluation.json). The command reference is generated from the current registry with `infinite prompt`.
+See the [Mac receipt preview](docs/audit/native-receipt.png) with synthetic data. Read the [baseline audit](docs/audit/README.md), [delivery plan](docs/superpowers/plans/2026-12-18-infinite.md), [updated probes](docs/audit/native.json) and [fixture outcomes](docs/audit/evaluation.json). The command reference is generated from the current registry with `infinite prompt`.

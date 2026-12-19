@@ -135,7 +135,7 @@ def _sh(a: Action, ctx: Context) -> Result:
         timeout, cmd = float(m.group(1)), cmd[m.end():]
     denied = ctx.guard(cmd)
     if denied:
-        return Result(denied, ok=False)
+        return Result(denied, ok=False, denied=True)
     sh = get_shell(ctx)
     out, code, timed_out = sh.run(cmd, timeout, ctx.cancelled)
     ctx.cwd = sh.cwd

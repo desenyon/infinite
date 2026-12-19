@@ -121,13 +121,18 @@ def _ocr(a: Action, ctx: Context) -> Result:
     return ocr_region(ctx, region)
 
 
-def ocr_region(ctx, region):
+def _raw_rows(region):
     rx, ry, pw, ph = _region_points(region)
     with capture(region) as path:
         items = ocr(path)
         w, h = _dims(path)
     items.sort(key=lambda t: (round(t[1] * 60), t[0]))  # rows, then left-to-right
     rows = [f"{int(rx + cx * pw)},{int(ry + cy * ph)} {text}" for cx, cy, _, _, text in items]
+    return rows, w, h
+
+
+def ocr_region(ctx, region):
+    rows, w, h = _raw_rows(region)
     text = "\n".join(rows) or "(no text)"
     raw = tokens.image_tokens(w, h)
     text, _ = ctx.fit(text, max(ctx.result_budget, 1800))
@@ -193,13 +198,13 @@ def unobstructed(window, x, y):
 
 def _observed_point(ctx, window, label):
     region = ",".join(map(str, window[3]))
-    observed = ocr_region(ctx, region)
+    rows, _, _ = _raw_rows(region)
     matches = []
-    for line in observed.text.splitlines():
+    for line in rows:
         coords, _, text = line.partition(" ")
         if text.strip().casefold() == label.casefold():
             matches.append(tuple(map(int, coords.split(","))))
-    if not observed.ok or len(matches) != 1 or len(matches[0]) != 2:
+    if len(matches) != 1 or len(matches[0]) != 2:
         raise UsageError("need one unique visible text match, use structured tools or ask the user")
     return matches[0]
 

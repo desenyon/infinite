@@ -206,7 +206,7 @@ def _open(a: Action, ctx: Context) -> Result:
     name, command = pos[0], " ".join(shlex.quote(p) if " " in p else p for p in pos[1:])
     denied = ctx.guard(command)
     if denied:
-        return Result(denied, ok=False)
+        return Result(denied, ok=False, denied=True)
     old = _sessions(ctx).pop(name, None)
     if old:
         old.close()
@@ -243,7 +243,7 @@ def _send(a: Action, ctx: Context) -> Result:
         text = encode(rest)
     denied = ctx.guard(text)
     if denied:
-        return Result(denied, ok=False)
+        return Result(denied, ok=False, denied=True)
     if not s.alive:
         return Result(f"{name} has exited ({s.proc.returncode}); `term open` it again", ok=False)
     previous = s.bytes_in

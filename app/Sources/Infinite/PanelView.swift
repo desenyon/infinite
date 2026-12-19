@@ -340,6 +340,7 @@ private struct StatusGlyph: View {
     var body: some View {
         let (icon, color): (String, Color) = switch status {
         case "done": ("checkmark", Theme.ok)
+        case "uncertain": ("exclamationmark.triangle", Theme.warn)
         case "ask": ("questionmark", Theme.warn)
         case "interrupted": ("stop.fill", Theme.faint)
         case "running": ("circle.dotted", Theme.text)
@@ -479,6 +480,8 @@ private struct RunStatus: View {
             }
         case .finished:
             switch model.status {
+            case "denied": label("Denied", "hand.raised", Theme.warn)
+            case "uncertain": label("Check result", "exclamationmark.triangle", Theme.warn)
             case "done": label("Done", "checkmark", Theme.ok)
             case "interrupted": label("Stopped", "stop.fill", Theme.faint)
             case "max_steps": label("Step limit", "exclamationmark", Theme.warn)

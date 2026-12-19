@@ -177,7 +177,7 @@ def test_prepare_reuses_registry_and_injects_glance(tmp_path, monkeypatch):
     prepared_reg = h.prepared["reg"]
     h.start(dict(base, type="start", task="summarize this note"))
     ctx_ev = out.wait("context")
-    assert ctx_ev["prepared"] and ctx_ev["detail"] and calls == [42]
+    assert ctx_ev["prepared"] and ctx_ev["detail"] and calls == [42, 42]
     out.wait("finish")
     assert h.agent.registry is prepared_reg
     assert "Frontmost app when invoked: Notes" in seen[0] and "#3 textarea" in seen[0]
@@ -270,3 +270,14 @@ def test_limits_and_account_binding(tmp_path):
     start(h, tmp_path, follow_up=True, api_key="two")
     assert "new session" in out.wait("error")["message"]
     h.end_session()
+
+
+def test_policy_change_between_prepare_and_start(tmp_path):
+    h, out = host(tmp_path, ["done should not run"])
+    h.prepare({"cwd": str(tmp_path), "toolsets":"", "provider":"fake"})
+    state = tmp_path / "state"
+    state.mkdir(exist_ok=True)
+    (state / "policy.toml").write_text("[limits]\nmax_tokens = 1\n")
+    start(h, tmp_path)
+    h.worker.join(2)
+    assert out.wait("finish")["status"] == "limit"

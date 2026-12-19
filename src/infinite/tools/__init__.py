@@ -34,6 +34,8 @@ class Result:
     stale_key: str | None = None  # a later result with the same key supersedes this one
     raw_tokens: int = 0  # size before compression/diffing (for savings accounting)
     replay: str | None = None  # stable re-executable form for macros ("" = skip on replay)
+    denied: bool = False
+    uncertain: bool = False
     verified: bool = False
     data: dict = field(default_factory=dict)
     observe: bool = False  # pure observation; skipped when replaying a macro
@@ -84,11 +86,12 @@ class Context:
     policy: "Policy | None" = None
     review: Callable[[str, str], bool] | None = None  # interactive only, never bypassed by Auto
     confirm: bool = False
+    policy_review: bool = False
     cancelled: Callable[[], bool] = lambda: False
 
     def require_review(self, text: str, reason: str):
         if not self.review or not self.review(text, reason) or self.cancelled():
-            raise UsageError(f"{reason} requires explicit approval")
+            raise Denied(f"{reason} requires explicit approval")
 
     def signal(self, event: str, **data) -> None:
         """Tell a UI what a tool is touching. Never affects the result the model sees."""
@@ -193,7 +196,7 @@ class Registry:
             return Result("denied by policy", ok=False)
         if ts.name in {"shell", "term", "app"} and re.search(
                 r"\b(pyautogui|cliclick|CGEventPost|CGEventCreateMouseEvent|MouseClick|pynput)\b"
-                r"|System Events[^\n]*\b(click|keystroke|key code)\b", action.raw, re.I):
+                r"|System Events.*?\b(click|keystroke|key\s*code)\b", action.raw, re.I | re.S):
             return Result("desktop input must go through reviewed native tools", ok=False)
         prefix = ""
         if ts.name not in self.loaded:
@@ -203,7 +206,10 @@ class Registry:
             prefix = loaded.text + "\n---\n"
         try:
             focused = tool.name in {"ax type", "ax key", "ax focus", "ax open"}
-            if tool.name != "screen click":
+            if tool.name in {"write", "edit", "copy", "object"}:
+                if verdict and verdict[0] == "confirm":
+                    ctx = replace(ctx, confirm=True, policy_review=True)
+            elif tool.name not in {"screen click", "ax key", "ax type"}:
                 if focused:
                     ctx.require_review(action.raw, "foreground")
                 elif verdict and verdict[0] == "confirm" and ts.name not in {"shell", "term"}:
@@ -214,10 +220,16 @@ class Registry:
                 return Result("cancelled", ok=False)
             ctx.signal("route", route=ts.name, operation=tool.name, foreground=focused or tool.name == "screen click")
             res = tool.fn(sub, ctx)
+        except Denied as e:
+            res = Result(str(e), ok=False, denied=True, replay="")
+        except UncertainEffect as e:
+            res = Result(f"Outcome uncertain. Inspect before retrying. {e}", ok=False, uncertain=True, replay="")
         except UsageError as e:
             res = Result(f"usage: {tool.usage}" + (f" ({e})" if str(e) else ""), ok=False)
         except Exception as e:  # tools must never crash the loop
-            res = Result(f"error: {type(e).__name__}: {e}", ok=False)
+            uncertain = not tool.observe
+            note = "Outcome uncertain. Inspect before retrying. " if uncertain else ""
+            res = Result(f"{note}error: {type(e).__name__}: {e}", ok=False, uncertain=uncertain)
         res.observe = res.observe or tool.observe
         if prefix:
             res.text = prefix + res.text
@@ -232,6 +244,14 @@ class Registry:
                     ts.close(self.ctx)
                 except Exception:
                     pass
+
+
+class Denied(Exception):
+    """Stop an agent turn when the reviewer declines a proposed effect."""
+
+
+class UncertainEffect(Exception):
+    """Dispatch may have succeeded, so further mutations must stop."""
 
 
 class UsageError(Exception):

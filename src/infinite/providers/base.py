@@ -86,41 +86,48 @@ def stream_sse(client: "httpx.Client", url: str, body: dict, headers: dict,
 
     delay = 2.0
     for i in range(attempts):
+        if abort is not None and abort.is_set():
+            return
         started = False
         try:
             with client.stream("POST", url, json=body, headers=headers) as r:
                 if r.status_code in RETRY and i < attempts - 1:
                     r.read()
-                    time.sleep(min(float(r.headers.get("retry-after", delay) or delay), 60))
+                    (abort or threading.Event()).wait(min(float(r.headers.get("retry-after", delay) or delay), 60))
                     delay *= 2
                     continue
                 if r.status_code >= 400:
                     r.read()
                     raise ProviderError(f"HTTP {r.status_code}: {r.text[:500]}")
-                event = None
+                event, fields = None, []
                 for line in r.iter_lines():
                     if abort is not None and abort.is_set():
-                        return  # leaving the context manager closes the connection
-                    if not line:
-                        event = None
-                        continue
+                        return
                     if line.startswith("event:"):
                         event = line[6:].strip()
                     elif line.startswith("data:"):
-                        data = line[5:].strip()
-                        if data == "[DONE]":
-                            return
-                        try:
-                            payload = json.loads(data)
-                        except json.JSONDecodeError:
-                            continue
-                        started = True
-                        yield event, payload
+                        fields.append(line[5:].removeprefix(" "))
+                    elif not line:
+                        if fields:
+                            data = "\n".join(fields)
+                            if data == "[DONE]":
+                                return
+                            try:
+                                payload = json.loads(data)
+                            except json.JSONDecodeError as exc:
+                                raise ProviderError("Malformed stream event") from exc
+                            if not isinstance(payload, dict) or "\ufffd" in data:
+                                raise ProviderError("Invalid stream payload")
+                            started = True
+                            yield event, payload
+                        event, fields = None, []
+                if fields and fields != ["[DONE]"]:
+                    raise ProviderError("Truncated stream event")
                 return
         except httpx.TransportError as e:
             if started or i == attempts - 1:
                 raise ProviderError(f"network error: {e}") from e
-            time.sleep(delay)
+            (abort or threading.Event()).wait(delay)
             delay *= 2
     raise ProviderError("exhausted retries")
 
