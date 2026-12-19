@@ -72,4 +72,53 @@ struct WindowDisplayTests {
         #expect(ShelfWindow.thumbnails(before: [window: CGSize(width: 1200, height: 800)],
                                        after: [window: CGSize(width: 400, height: 300)]).isEmpty)
     }
+
+    @Test func requiresOneMatchingLayerZeroWindow() {
+        let a = ShelfWindow(pid: 11, id: 42), b = ShelfWindow(pid: 11, id: 43)
+        let other = ShelfWindow(pid: 12, id: 44)
+        let rect = CGRect(x: -1005, y: 1467, width: 260, height: 104)
+        #expect(ShelfWindow.match(pid: 11, frame: rect, frames: [a: rect, other: rect]) == a)
+        #expect(ShelfWindow.match(pid: 11, frame: rect, frames: [a: rect, b: rect]) == nil)
+        #expect(ShelfWindow.match(pid: 11, frame: rect, frames: [other: rect]) == nil)
+        #expect(ShelfWindow.match(pid: 11, frame: rect, frames: [a: rect.offsetBy(dx: 1, dy: 0)]) == nil)
+    }
+
+    @Test func recognizesStageManagerOnEachScreen() {
+        let rect = CGRect(x: 75, y: 1275, width: 260, height: 104)
+        let retina = CGRect(x: 3515, y: 1166, width: 260, height: 104)
+        let portrait = CGRect(x: -1005, y: 1467, width: 260, height: 104)
+        for (original, thumbnail) in [
+            (rect, CGRect(x: 3244, y: 841, width: 181, height: 106)),
+            (retina, CGRect(x: 4784, y: 892, width: 152, height: 105)),
+            (portrait, CGRect(x: -63, y: 714, width: 48, height: 40)),
+            (rect, CGRect(x: 15, y: 1120, width: 201, height: 97)),
+            (rect, CGRect(x: 3496, y: 687, width: 201, height: 97)),
+            (retina, CGRect(x: 5020, y: 808, width: 188, height: 97)),
+            (portrait, CGRect(x: 55, y: 668, width: 53, height: 38))
+        ] {
+            #expect(ShelfWindow.isThumbnail(thumbnail, original: original, screens: screens))
+        }
+        for normal in [rect, CGRect(x: 500, y: 400, width: 180, height: 100),
+                       CGRect(x: 15, y: 1100, width: 260, height: 104),
+                       CGRect(x: -63, y: 1900, width: 48, height: 40)] {
+            #expect(!ShelfWindow.isThumbnail(normal, original: rect, screens: screens))
+        }
+    }
+
+    @Test func explicitPullOutRestoresStagedHandleAndQuitDoesNotActivateIt() {
+        var state = ShelfItem.Position.visible
+        var moves = [Bool]()
+        let item = ShelfItem(pid: 3, app: "Test", name: "Window", icon: nil, position: { state }, move: {
+            moves.append($0)
+            state = $0 ? .thumbnail : .visible
+            return true
+        })
+        let held = WindowShelf.transition([item], parking: true)
+        #expect(held.failures == 0 && held.kept.count == 1)
+        #expect(WindowShelf.transition([item], parking: true).kept.isEmpty)
+        let quit = WindowShelf.transition(held.kept, parking: false, restoringOnQuit: true)
+        #expect(quit.kept.isEmpty && moves == [true])
+        let restored = WindowShelf.transition(held.kept, parking: false)
+        #expect(restored.failures == 0 && restored.kept.isEmpty && moves == [true, false])
+    }
 }

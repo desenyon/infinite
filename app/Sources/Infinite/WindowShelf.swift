@@ -4,7 +4,10 @@ import Observation
 
 /// A live reference, never a title or ordinal used to find a replacement window.
 struct ShelfItem: Identifiable {
-    enum Position { case visible, parked, gone, unknown }
+    enum Position {
+        case visible, parked, thumbnail, gone, unknown
+        var isParked: Bool { self == .parked || self == .thumbnail }
+    }
     let id = UUID()
     let pid: pid_t
     let app: String
@@ -101,7 +104,7 @@ struct ShelfItem: Identifiable {
         return CGRect(origin: point, size: extent)
     }
 
-    private static func details(_ window: AXUIElement, screens: [Display]) -> (title: String, display: String?) {
+    private static func details(_ window: AXUIElement) -> (title: String, frame: CGRect?) {
         // Replace the original title lookup with one round trip for all three attributes.
         let keys = [kAXTitleAttribute, kAXPositionAttribute, kAXSizeAttribute] as CFArray
         var results: CFArray?
@@ -110,7 +113,7 @@ struct ShelfItem: Identifiable {
             return (attribute(window, kAXTitleAttribute) as? String ?? "", nil)
         }
         let frame = windowFrame(position: values[1], size: values[2])
-        return (values[0] as? String ?? "", frame.flatMap { displayName(for: $0, screens: screens) })
+        return (values[0] as? String ?? "", frame)
     }
 
     static func windows(of app: NSRunningApplication) -> [Self] {
@@ -121,6 +124,7 @@ struct ShelfItem: Identifiable {
         let windows = attribute(root, kAXWindowsAttribute) as? [AXUIElement] ?? []
         guard !windows.isEmpty else { return [] }
         let screens = onMain { NSScreen.screens.map { ($0.localizedName, $0.frame) } }
+        let frames = ShelfWindow.frames(for: [pid])
         return windows.enumerated().compactMap { index, window in
             AXUIElementSetMessagingTimeout(window, 0.3)
             let key = kAXMinimizedAttribute as CFString
@@ -131,24 +135,42 @@ struct ShelfItem: Identifiable {
                     && AXUIElementIsAttributeSettable(window, key, &writable) == .success && writable.boolValue
                     && attribute(window, "AXFullScreen") as? Bool != true
             }
-            guard supportsMove() else { return nil }
+            guard supportsMove(), attribute(window, kAXMinimizedAttribute) as? Bool == false else { return nil }
+            let (title, frame) = details(window)
+            let handle = frame.flatMap { ShelfWindow.match(pid: pid, frame: $0, frames: frames) }
+            let display = frame.flatMap { displayName(for: $0, screens: screens) }
+            if let frame, handle == nil, frames.values.contains(where: {
+                ShelfWindow.isThumbnail($0, original: frame, screens: screens)
+            }) { return nil } // A staged window in this app cannot be disambiguated.
             let position: () -> Position = {
                 let state = owner(app)
-                if state == .gone || state == .unknown { return state }
+                guard state == .visible else { return state == .gone ? .gone : .unknown }
                 var value: CFTypeRef?
                 let status = AXUIElementCopyAttributeValue(window, key, &value)
                 if status == .invalidUIElement { return .gone }
                 guard status == .success, let minimized = value as? Bool else { return .unknown }
-                return minimized ? .parked : .visible
+                // Stacked AX windows can share their frame, and some apps
+                // omit geometry. Use only the exact AX state in that case.
+                guard let handle, let frame else { return minimized ? .parked : .visible }
+                guard let actual = ShelfWindow.frames(for: [pid], including: handle.id, offscreen: minimized)[handle]
+                else { return .unknown }
+                if minimized { return .parked }
+                if actual == frame { return .visible }
+                // Stage Manager keeps the AX frame unchanged. A real resize
+                // updates both frames and must never be treated as a thumbnail.
+                let reported = details(window).frame
+                if reported == actual { return .visible }
+                guard reported == frame else { return .unknown }
+                return ShelfWindow.isThumbnail(actual, original: frame, screens: screens) ? .thumbnail : .unknown
             }
-            guard position() == .visible else { return nil }
-            let (title, display) = details(window, screens: screens)
             return Self(pid: pid, app: app.localizedName ?? "App", name: title.isEmpty ? "Window \(index + 1)" : title,
                         icon: app.icon, position: position, move: { minimize in
                 // The picker can stay open across full-screen switches, manual
                 // minimizes, and application relaunches. Recheck at dispatch.
-                guard supportsMove(), !minimize || owner(app) == .visible,
-                      position() == (minimize ? .visible : .parked) else { return false }
+                guard supportsMove(), owner(app) == .visible else { return false }
+                let current = position()
+                guard minimize ? (current == .visible && (handle == nil || details(window).frame == frame)) : current.isParked
+                else { return false }
                 let result = AXUIElementSetAttributeValue(window, key, minimize ? kCFBooleanTrue : kCFBooleanFalse)
                 // A timeout may have applied the change. Keep a handle until verified.
                 return result == .success || result == .cannotComplete
@@ -158,23 +180,48 @@ struct ShelfItem: Identifiable {
 }
 
 /// A Stage Manager strip thumbnail can be reported as an unhidden window.
-/// Compare geometry only as a hint. Never use it to choose a restore target.
+/// Geometry verifies the original handle. Only the held AX element is mutated.
 struct ShelfWindow: Hashable {
     let pid: pid_t
     let id: CGWindowID
     typealias Sizes = [ShelfWindow: CGSize]
 
-    static func sizes(for pids: Set<pid_t>) -> Sizes {
+    static func match(pid: pid_t, frame: CGRect, frames: [Self: CGRect]) -> Self? {
+        let matches = frames.filter { $0.key.pid == pid && $0.value == frame }
+        return matches.count == 1 ? matches.first?.key : nil
+    }
+
+    static func isThumbnail(_ frame: CGRect, original: CGRect, screens: [ShelfItem.Display]) -> Bool {
+        guard let top = screens.first?.frame.maxY, !frame.isEmpty,
+              frame.width <= 240, frame.height <= 180,
+              frame.width * frame.height < original.width * original.height * 0.8 else { return false }
+        let center = CGPoint(x: original.midX, y: top - original.midY)
+        let centerY = top - frame.midY
+        return screens.contains { _, screen in
+            // An auto-hidden strip may sit just beyond this screen, even
+            // inside a neighboring display's coordinate range.
+            guard screen.contains(center), centerY >= screen.minY, centerY <= screen.maxY else { return false }
+            let inside = min(abs(screen.minX - frame.minX), abs(screen.maxX - frame.maxX))
+            let outside = max(screen.minX - frame.maxX, frame.minX - screen.maxX)
+            return inside <= 28 || (0...96).contains(outside)
+        }
+    }
+
+    static func sizes(for pids: Set<pid_t>) -> Sizes { frames(for: pids).mapValues(\.size) }
+
+    static func frames(for pids: Set<pid_t>, including id: CGWindowID? = nil, offscreen: Bool = false) -> [Self: CGRect] {
+        let options: CGWindowListOption = id == nil ? .optionOnScreenOnly : .optionIncludingWindow
         guard !pids.isEmpty,
-              let rows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else { return [:] }
-        var result: Sizes = [:]
+              let rows = CGWindowListCopyWindowInfo(options, id ?? kCGNullWindowID) as? [[String: Any]] else { return [:] }
+        var result: [Self: CGRect] = [:]
         for row in rows {
             guard let pid = row[kCGWindowOwnerPID as String] as? pid_t, pids.contains(pid),
+                  offscreen || row[kCGWindowIsOnscreen as String] as? Bool == true,
                   row[kCGWindowLayer as String] as? Int == 0,
                   let id = row[kCGWindowNumber as String] as? CGWindowID,
                   let bounds = row[kCGWindowBounds as String] as? [String: Any],
                   let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { continue }
-            result[Self(pid: pid, id: id)] = frame.size
+            result[Self(pid: pid, id: id)] = frame
         }
         return result
     }
@@ -266,16 +313,20 @@ final class WindowShelf {
 
     /// Serialize AX calls off the main thread. Poll observations, never retry
     /// the mutation. Bound the wait by elapsed time, including slow AX reads.
-    nonisolated static func transition(_ items: [ShelfItem], parking: Bool) -> (kept: [ShelfItem], failures: Int) {
+    nonisolated static func transition(_ items: [ShelfItem], parking: Bool,
+                                       restoringOnQuit: Bool = false) -> (kept: [ShelfItem], failures: Int) {
         var kept: [ShelfItem] = []
         var failures = 0
         var seen = Set<UUID>()
-        let source: ShelfItem.Position = parking ? .visible : .parked
-        let target: ShelfItem.Position = parking ? .parked : .visible
+        var restored = [ShelfItem]()
+        func atTarget(_ state: ShelfItem.Position) -> Bool { parking ? state.isParked : state == .visible }
         for item in items where seen.insert(item.id).inserted {
             let before = item.position()
             if !parking && (before == .gone || before == .visible) { continue }
-            guard before == source else {
+            // Returning a staged window can activate its app. Quit leaves
+            // it in the Stage Manager strip for the user to select.
+            if !parking && restoringOnQuit && before == .thumbnail { continue }
+            guard parking ? before == .visible : before.isParked else {
                 if !parking { kept.append(item) }
                 failures += 1
                 continue
@@ -284,9 +335,9 @@ final class WindowShelf {
             // A rejected preflight can mean the user just hid the item.
             // Only a submitted (including timed-out) request may claim it.
             if parking && !sent { failures += 1; continue }
-            let deadline = ContinuousClock.now.advanced(by: .milliseconds(480))
+            let deadline = ContinuousClock.now.advanced(by: .milliseconds(before == .thumbnail ? 950 : 480))
             var after = item.position()
-            while (after == source || after == .unknown) && ContinuousClock.now < deadline {
+            while !atTarget(after) && after != .gone && ContinuousClock.now < deadline {
                 Thread.sleep(forTimeInterval: 0.04)
                 after = item.position()
             }
@@ -295,7 +346,17 @@ final class WindowShelf {
                 continue
             }
             if parking || after != .visible { kept.append(item) }
-            if after != target { failures += 1 }
+            if before == .thumbnail && after == .visible { restored.append(item) }
+            if !atTarget(after) { failures += 1 }
+        }
+        // Restoring a later app can stage an earlier one again. Verify once
+        // after the group settles. Never alternate focus by retrying moves.
+        if restored.count > 1 {
+            Thread.sleep(forTimeInterval: 0.35)
+            for item in restored where item.position() == .thumbnail {
+                kept.append(item)
+                failures += 1
+            }
         }
         return (kept, failures)
     }
@@ -323,7 +384,7 @@ final class WindowShelf {
         }
     }
 
-    func change(_ selection: [ShelfItem]? = nil) {
+    func change(_ selection: [ShelfItem]? = nil, restoringOnQuit: Bool = false) {
         guard !busy, selection == nil || parked.isEmpty else { return }
         if selection == nil && awaitingPullOut {
             awaitingPullOut = false
@@ -356,7 +417,7 @@ final class WindowShelf {
                 initialSizes = owners.isEmpty ? [:] : await Task.detached { ShelfWindow.sizes(for: owners) }.value
             }
             let result = await Task.detached(priority: .userInitiated) {
-                Self.transition(items, parking: parking)
+                Self.transition(items, parking: parking, restoringOnQuit: restoringOnQuit)
             }.value
             parked = result.kept
             pending.removeAll()
