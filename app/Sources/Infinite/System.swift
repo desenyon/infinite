@@ -48,17 +48,34 @@ enum Keychain {
         return s.isEmpty ? nil : s
     }
 
+    struct Operations {
+        let update: (CFDictionary, CFDictionary) -> OSStatus
+        let add: (CFDictionary) -> OSStatus
+        let delete: (CFDictionary) -> OSStatus
+
+        static let live = Operations(update: { SecItemUpdate($0, $1) },
+                                     add: { SecItemAdd($0, nil) },
+                                     delete: { SecItemDelete($0) })
+    }
+
     @discardableResult
-    static func set(_ account: String, _ value: String?) -> Bool {
+    static func set(_ account: String, _ value: String?, using operations: Operations = .live) -> Bool {
         let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
                                    kSecAttrAccount as String: account]
-        SecItemDelete(base as CFDictionary)
-        guard let value, !value.isEmpty else { return true }
+        guard let value else {
+            let result = operations.delete(base as CFDictionary)
+            return result == errSecSuccess || result == errSecItemNotFound
+        }
+        guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let data = Data(value.utf8)
+        let update = operations.update(base as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        guard update == errSecItemNotFound else { return update == errSecSuccess }
+
         var add = base
-        add[kSecValueData as String] = Data(value.utf8)
+        add[kSecValueData as String] = data
         add[kSecAttrLabel as String] = "Infinite — \(account) API key"
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+        return operations.add(add as CFDictionary) == errSecSuccess
     }
 
     /// Which providers have a stored key, without reading the secrets.
