@@ -16,4 +16,4 @@ say -v Samantha -o "$work/ambient.aiff" '[[slnc 400]] I think we should take a b
 say -v Samantha -o "$work/thinking.aiff" '[[slnc 450]] Hey Infinite, find my notes from yesterday. [[slnc 8200]] And summarize the meeting. Send it. [[slnc 3800]]'
 say -v Samantha -o "$work/automatic.aiff" '[[slnc 450]] Hey Infinite, find my notes from yesterday and [[slnc 1900]] summarize the meeting. [[slnc 4400]]'
 say -v Samantha -o "$work/files.aiff" '[[slnc 450]] Hey Infinite, list files. [[slnc 4700]]'
-swift test -Xswiftc -plugin-path -Xswiftc "$(dirname "$(xcrun --find swift)")/../lib/swift/host/plugins/testing"
+swift test -Xswiftc -plugin-path -Xswiftc "$(dirname "$(xcrun --find swift)")/../lib/swift/host/plugins/testing" "$@"

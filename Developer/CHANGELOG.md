@@ -1,5 +1,13 @@
 # Changes
 
+## 2026-12-18 · Automatic turns and the window shelf
+
+- Added a [small notch](Previews/Notch.png) that shows tucked items and opens the [Infinites list](Previews/Sessions.png). The list supports creating, switching, stopping, tucking and restoring. The floating mark stays independently draggable.
+- Replaced the orb with a [fixed infinity silhouette](Previews/Astra.mp4). Light moves within the loop. The [transcript](Previews/Listening.png) reserves space for cancel, edit and send before laying out the text. Removed an unused panel notification.
+- Made Quick dictation and Automatic the defaults. Silence, resumed speech and unfinished phrases affect timing. Manual submission remains available for longer pauses.
+- Reused directory entry metadata in the file graph. Added a local route for spoken “list files” and a test from clocked audio through a real host to a stale file reference.
+- Added a release-mode path to the voice test script. Recorded [measurements and limitations](STATUS.md) for the installed app, three sessions, three disposable apps, the graph and live ChatGPT tasks.
+
 ## 2026-12-18 · Voice-first design
 
 - Audited focus, session density, speech routing, provider preparation and the Swift/Python boundary.
@@ -31,7 +39,7 @@
 
 ### Floating control and persistent speech
 
-- Replaced the wide black strip with a [draggable infinity orb](Previews/Companion.png), compact task title and stop control. The panel remembers placement, avoids the menu bar and Dock, and expands within the current display. Right-click the menu bar icon for **Center Infinite**.
-- Added [transcript review](Previews/Listening.png), user-selectable recognition and optional automatic submission after four seconds of quiet. The default waits for the send button or a separate “send it”. Added audio interruption recovery and a stricter check against “do not send it”.
+- Added a draggable control, compact task title and stop button. The panel remembers placement, avoids the menu bar and Dock, and expands within the current display. Right-click the menu bar icon for **Center Infinite**.
+- Added transcript review, user-selectable recognition, manual submission and a four-second quiet timer. Added audio interruption recovery and a stricter check against “do not send it”.
 - Added real-time tests with an 8.2-second pause, a two-voice comparison script, and geometry tests covering 144 cases.
 - Added a running-copy path and permission controls to Settings. The installer moves the signed app and archives older builds. Launching with `--permission-status` reports the installed copy’s permission state without printing audio, text or credentials.

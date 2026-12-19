@@ -6,9 +6,9 @@ December 18, 2026 • [Decisions](ARCHITECTURE.md) • [Changelog](CHANGELOG.md)
 
 Product — Voice control for several independent tasks while the current app keeps the keyboard.
 Character — Precise, understated, responsive.
-World — A translucent blue orb and a compact floating task label positioned freely on any display.
+World — A small shelf at the top of the display, a free-standing infinity mark, and a label that fits its content.
 Moments — A quiet mark at rest, a moving loop when called, a readable request, then space to work.
-Signature — A white infinity curve surrounded by three refracting blue layers. Their motion and radius respond to the speaker.
+Signature — Light travels through a fixed infinity silhouette. The speaker’s level modulates the thickness.
 
 [Before](../docs/audit/notch.png) • Each session repeats a card, ring, status dot and selection color. The focus window opens on first launch and during dictation. A generic waveform competes with a pulsing menu icon. Give each state one primary signal. Keep task text legible, move optional history out of the typing path, and leave actions visible without hover. Design review informed by Unslop by [Damir Sokolovsky](https://x.com/heydamir) ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), adapted to native macOS.
 
@@ -17,7 +17,7 @@ Signature — A white infinity curve surrounded by three refracting blue layers.
 ## Delivery order
 
 1. Start in the main display’s visible frame. Save drag placement per display identity and clamp every presentation on screen changes. Remove unsolicited focus. Keep explicit typing, history, approval, shortcut and settings routes. A single local microphone controller serves all sessions.
-2. Gate English speech locally. Opt in, display the live microphone, discard ambient text, surface a wake immediately, then wait through pauses until an explicit send. Allow editing before dispatch. Make stop, cancel and navigation local. Preserve keyboard drafts and keep approvals explicit.
+2. Gate English speech locally. Opt in, display the live microphone, discard ambient text, surface a wake immediately, then infer the end of the turn from speech, transcript stability and phrasing. Keep an optional manual mode. Allow editing before dispatch. Make stop, cancel and navigation local. Preserve keyboard drafts and keep approvals explicit.
 3. Build the reactive ribbon, compact state, transcript and session list on the existing nonactivating panel. Check the shape, crossing, baseline, contrast, busy state and Reduced Motion with synthetic fixtures.
 4. Exercise real local speech with generated audio, negative examples, revisions, cancellation, disabled access, simultaneous hosts, release packaging and task regression checks. Record measured results and gaps.
 5. Validate room acoustics, energy, recognition with different speakers, Bluetooth route changes and multi-display motion on hardware. Collect time to first visible wake, last phoneme to submit, missed wakes and false activations per hour. Require independent listening trials before recommending always-on use by default.
