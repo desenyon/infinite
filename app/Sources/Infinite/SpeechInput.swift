@@ -1,4 +1,5 @@
 import AVFoundation
+import Accelerate
 import Speech
 
 enum SpeechFailure: LocalizedError {
@@ -49,7 +50,7 @@ final class SpeechInput: VoiceInput {
             guard !cancelled else { return }
             let input = engine.inputNode.outputFormat(forBus: 0)
             let converter = try SpeechConverter(from: input, to: format)
-            let (stream, pipe) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingOldest(64))
+            let (stream, pipe) = AsyncThrowingStream<AnalyzerInput, Error>.makeStream(bufferingPolicy: .bufferingOldest(64))
             endInput = { pipe.finish() }
             abort = { Task { await speech.analyzer.cancelAndFinishNow() } }
             worker = Task { [weak self] in
@@ -60,7 +61,12 @@ final class SpeechInput: VoiceInput {
             }
             try listen(input) { buffer in
                 guard let value = converter.convert(buffer),
-                      case .enqueued = pipe.yield(AnalyzerInput(buffer: value)) else { return false }
+                      case .enqueued = pipe.yield(AnalyzerInput(buffer: value)) else {
+                    // Stop the decoder as well as the tap. A simultaneous
+                    // release of the talk shortcut must not submit a prefix.
+                    pipe.finish(throwing: SpeechFailure.stream)
+                    return false
+                }
                 return true
             }
         } else {
@@ -105,12 +111,14 @@ final class SpeechInput: VoiceInput {
     }
 
     nonisolated static func meter(_ buffer: AVAudioPCMBuffer) -> Double {
-        guard let data = buffer.floatChannelData?[0] else { return 0 }
-        let n = Int(buffer.frameLength)
-        var energy: Float = 0
-        for i in stride(from: 0, to: n, by: 4) { energy += data[i] * data[i] }
-        let rms = sqrt(Double(energy) / Double(max(1, n / 4)))
-        return min(1, max(0, (20 * log10(max(rms, 1e-6)) + 55) / 43))
+        guard let channels = buffer.floatChannelData, buffer.frameLength > 0 else { return 0 }
+        var peak: Float = 0
+        for i in 0..<Int(buffer.format.channelCount) {
+            var rms: Float = 0
+            vDSP_rmsqv(channels[i], buffer.stride, &rms, vDSP_Length(buffer.frameLength))
+            if rms.isFinite { peak = max(peak, rms) }
+        }
+        return min(1, max(0, (20 * log10(max(Double(peak), 1e-6)) + 55) / 43))
     }
 
     private func listen(_ format: AVAudioFormat, feed: @escaping @Sendable (AVAudioPCMBuffer) -> Bool) throws {
@@ -127,7 +135,10 @@ final class SpeechInput: VoiceInput {
         }
         tapped = true
         engine.prepare()
-        try engine.start()
+        // A device can disappear between querying its format and starting
+        // capture. Treat this as a recoverable interruption for hands-free.
+        do { try engine.start() }
+        catch { throw SpeechFailure.stream }
         observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange,
                                                           object: engine, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.ended(SpeechFailure.stream) }
@@ -229,7 +240,8 @@ enum SpeechVocabulary {
         get async { await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) }
     }
 
-    func run(_ stream: AsyncStream<AnalyzerInput>, segment: (String, Bool) -> Void) async throws {
+    func run<S: AsyncSequence & Sendable>(_ stream: S, segment: (String, Bool) -> Void) async throws
+        where S.Element == AnalyzerInput {
         async let audio: Void = consume(stream)
         if let dictation = transcriber as? DictationTranscriber {
             for try await result in dictation.results {
@@ -245,7 +257,7 @@ enum SpeechVocabulary {
         try await audio
     }
 
-    private func consume(_ stream: AsyncStream<AnalyzerInput>) async throws {
+    private func consume<S: AsyncSequence & Sendable>(_ stream: S) async throws where S.Element == AnalyzerInput {
         do {
             _ = try await analyzer.analyzeSequence(stream)
             try await analyzer.finalizeAndFinishThroughEndOfInput()

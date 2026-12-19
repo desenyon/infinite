@@ -36,9 +36,37 @@ import Testing
     var level: (Double) -> Void = { _ in }
     var ended: (Error?) -> Void = { _ in }
     var cancelled = false
-    func start(background: Bool, preferDictation: Bool) async throws {}
+    var starts = 0
+    var endsOnCancel = false
+    func start(background: Bool, preferDictation: Bool) async throws { starts += 1 }
     func finish() {}
-    func cancel() { cancelled = true }
+    func cancel() {
+        cancelled = true
+        if endsOnCancel {
+            endsOnCancel = false
+            ended(SpeechFailure.stream)
+        }
+    }
+}
+
+@MainActor @Test func replacingAnInputBeforeStartup() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    var inputs = [SampleInput]()
+    let voice = Voice(defaults: defaults) {
+        let input = SampleInput()
+        inputs.append(input)
+        return input
+    }
+    voice.setEnabled(true)
+    inputs[0].endsOnCancel = true
+    voice.begin(.hold)
+    for _ in 0..<100 where voice.preparing { await Task.yield() }
+    #expect(inputs[0].starts == 0 && inputs[0].cancelled)
+    #expect(inputs[1].starts == 1 && voice.active && voice.mode == .hold)
+    #expect(voice.notice == nil && voice.enabled)
+    voice.shutdown()
 }
 
 @MainActor @Test func voiceBoundaries() async throws {
@@ -195,4 +223,102 @@ func localAudioReplay() async throws {
     input.ended(nil)
     input.ended(nil)
     #expect(commands == ["Find my notes from yesterday"])
+}
+
+@Test func exactLocalControlsAndIncompletePhrases() {
+    #expect(SpokenAction("Please show my Infinites.") == .sessions)
+    #expect(SpokenAction("Switch to session five, please.") == .select(5))
+    #expect(SpokenAction("Please restore my windows.") == .restore)
+    #expect(SpokenAction("Approve please.") == .cancel)
+    for text in ["Please restore my windows after lunch.", "Switch to session one tomorrow."] {
+        #expect(SpokenAction(text) == .request(text))
+    }
+    #expect(VoiceGate.control("Read the notes. Never mind!") == .cancel)
+    #expect(VoiceGate.control("Don't cancel that.") == nil)
+    #expect(VoiceGate.control("Find a way to stop listening.") == nil)
+    #expect(Voice.Endpoint.automatic.quietTime(for: "Find every folder except", final: true) == .seconds(4.5))
+    #expect(Voice.Endpoint.automatic.quietTime(for: "Look in these places:", final: true) == .seconds(3.5))
+}
+
+@MainActor @Test func lateFinalControls() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    var input = SampleInput()
+    let voice = Voice(defaults: defaults) { input = SampleInput(); return input }
+    var commands = [String]()
+    voice.onCommand = { _, text in commands.append(text) }
+    voice.setEnabled(true)
+    for correction in ["Cancel.", "Never mind", "Cancel that", "Stop listening."] {
+        let current = input
+        for _ in 0..<100 where voice.preparing { await Task.yield() }
+        current.segment("Hey Infinite, move my files", true)
+        voice.finish()
+        #expect(voice.finishing)
+        current.segment(correction, true)
+        current.ended(nil)
+        #expect(commands.isEmpty && current.cancelled)
+    }
+    #expect(!voice.enabled && !defaults.bool(forKey: "handsFree"))
+    voice.begin(.hold)
+    for _ in 0..<100 where voice.preparing { await Task.yield() }
+    input.segment("Move my files. Actually, cancel that.", true)
+    #expect(!voice.active && commands.isEmpty)
+    voice.begin(.dictate)
+    for _ in 0..<100 where voice.preparing { await Task.yield() }
+    input.segment("Never mind.", true)
+    voice.finish()
+    input.ended(nil)
+    #expect(commands == ["Never mind."])
+}
+
+@MainActor @Test func withdrawnFinalNeverSendsPrefix() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let input = SampleInput()
+    let voice = Voice(defaults: defaults) { input }
+    var commands = [String]()
+    voice.onCommand = { _, text in commands.append(text) }
+    voice.begin(.speak)
+    for _ in 0..<100 where voice.preparing { await Task.yield() }
+    input.segment("Copy everything", true)
+    input.segment("except the photos", false)
+    voice.finish()
+    input.segment("", true)
+    input.ended(nil)
+    #expect(commands.isEmpty && voice.notice != nil && !voice.active)
+    voice.shutdown()
+}
+
+@Test func stereoMeterHandlesSparseRightChannel() throws {
+    let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2))
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 128))
+    buffer.frameLength = 128
+    let samples = try #require(buffer.floatChannelData)
+    for i in 0..<128 {
+        samples[0][i] = 0
+        samples[1][i] = 0
+    }
+    #expect(SpeechInput.meter(buffer) == 0)
+    for i in stride(from: 1, to: 128, by: 4) { samples[1][i] = 0.1 }
+    #expect(SpeechInput.meter(buffer) > 0.5)
+    samples[1][1] = .nan
+    #expect(SpeechInput.meter(buffer).isFinite)
+}
+
+@MainActor @Test func quietSpeechExtendsCapture() async throws {
+    let suite = UUID().uuidString
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let input = SampleInput()
+    let voice = Voice(defaults: defaults) { input }
+    voice.begin(.speak)
+    for _ in 0..<100 where voice.preparing { await Task.yield() }
+    input.segment("Find my notes", true)
+    try await Task.sleep(for: .milliseconds(960))
+    input.level(0.17)
+    try await Task.sleep(for: .milliseconds(880))
+    #expect(voice.active && !voice.finishing)
+    voice.shutdown()
 }

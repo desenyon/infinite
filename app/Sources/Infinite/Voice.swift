@@ -13,6 +13,7 @@ struct VoiceGate {
     private(set) var latestControl: Control?
     private var committed = ""
     private var pending = ""
+    private(set) var unresolved = false
     private(set) var beforeControl: String?
     private(set) var awake: Bool
 
@@ -22,7 +23,21 @@ struct VoiceGate {
     }
 
     var text: String { [committed, pending].filter { !$0.isEmpty }.joined(separator: " ") }
-    var command: String? { accepted && pending.isEmpty && !committed.isEmpty ? committed : nil }
+    var command: String? { accepted && !unresolved && !committed.isEmpty ? committed : nil }
+
+    /// A correction may arrive in the same utterance, or as a new segment
+    /// while the analyzer is flushing. Never match a phrase in mid-sentence.
+    static func control(_ segment: String) -> Control? {
+        let punctuation = CharacterSet.punctuationCharacters.union(.whitespacesAndNewlines)
+        let words = segment.lowercased().trimmingCharacters(in: punctuation)
+        if words == "send it" { return .send }
+        let tail = words.split(whereSeparator: { ".!?,…".contains($0) }).last
+        switch tail?.trimmingCharacters(in: .whitespacesAndNewlines) {
+        case "cancel", "cancel that", "never mind", "nevermind", "forget it": return .cancel
+        case "stop listening", "turn off hey infinite": return .mute
+        default: return nil
+        }
+    }
 
     mutating func receive(_ segment: String, final: Bool) {
         var value = segment.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -37,15 +52,10 @@ struct VoiceGate {
             awake = true
             accepted = final
         }
-        latestControl = nil
-        if final && !value.isEmpty {
-            switch value.lowercased().trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines)) {
-            case "cancel", "never mind", "nevermind": latestControl = .cancel
-            case "stop listening": latestControl = .mute
-            case "send it": latestControl = .send
-            default: break
-            }
-        }
+        // An empty revision cannot validate a previously heard partial.
+        // Otherwise "move the file [not to Downloads]" can send only the prefix.
+        if !value.isEmpty { unresolved = !final }
+        latestControl = final ? Self.control(value) : nil
         beforeControl = latestControl == nil ? nil : committed
         pending = value
         if final {
@@ -59,19 +69,24 @@ enum SpokenAction: Equatable {
     case cancel, mute, stop, sessions, create, select(Int), restore, type, settings, request(String)
 
     init(_ text: String) {
-        let words = text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        var words = text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        if words.first == "please" { words.removeFirst() }
+        if words.last == "please" { words.removeLast() }
         switch words.joined(separator: " ") {
-        case "", "cancel", "never mind", "nevermind", "yes", "approve", "allow", "confirm", "no": self = .cancel
+        case "", "cancel", "cancel that", "forget it", "never mind", "nevermind",
+             "yes", "approve", "allow", "confirm", "no": self = .cancel
         case "mute", "stop listening", "turn off hey infinite": self = .mute
         case "stop", "stop task", "stop working": self = .stop
-        case "show sessions", "show my sessions", "show infinites", "open notch", "open the notch", "show the notch": self = .sessions
-        case "new infinite", "start a new infinite": self = .create
-        case "pull out", "restore windows": self = .restore
+        case "show sessions", "show my sessions", "show infinites", "show my infinites",
+             "open notch", "open the notch", "show the notch": self = .sessions
+        case "new infinite", "start a new infinite", "new session": self = .create
+        case "pull out", "restore windows", "restore my windows", "pull out my windows": self = .restore
         case "type", "open keyboard": self = .type
         case "settings", "open settings": self = .settings
         default:
             let names = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
-            if words.count == 4, words.prefix(3) == ["switch", "to", "infinite"],
+            if words.count == 4, words.prefix(2) == ["switch", "to"],
+               ["infinite", "session"].contains(words[2]),
                let number = Int(words[3]) ?? names.firstIndex(of: words[3]) {
                 self = .select(number)
             } else { self = .request(text) }
@@ -95,10 +110,12 @@ final class Voice {
             if self == .pause { return .seconds(4) }
             switch last {
             case "and", "then", "or", "but", "with", "the", "a", "an", "from", "on",
-                 "for", "of", "at", "if", "to", "into", "about", "uh", "um", "also", "so":
+                 "for", "of", "at", "if", "to", "into", "about", "uh", "um", "also", "so",
+                 "because", "while", "until", "unless", "without", "between", "before", "after", "except":
                 return .seconds(4.5)
             default:
-                if transcript.last == "," || transcript.last == "…" { return .seconds(3.5) }
+                if transcript.last == "," || transcript.last == "…" || transcript.hasSuffix("...")
+                    || transcript.last == ":" || transcript.last == "—" { return .seconds(3.5) }
                 if !final { return .seconds(3) }
                 // A longer request is more likely to have another clause.
                 return .milliseconds((3...5).contains(words.count) ? 1650 : 2450)
@@ -147,12 +164,14 @@ final class Voice {
     @ObservationIgnored private var gate = VoiceGate(manual: false)
     @ObservationIgnored private var retry: Task<Void, Never>?
     @ObservationIgnored private var failures = 0
+    @ObservationIgnored private var armedSince: ContinuousClock.Instant?
     @ObservationIgnored private var editing = false
     @ObservationIgnored private var deadline: Task<Void, Never>?
     @ObservationIgnored private var silence: Task<Void, Never>?
     @ObservationIgnored private var noiseFloor = 0.0
     @ObservationIgnored private var dismissal: Task<Void, Never>?
     @ObservationIgnored private var lastSound = ContinuousClock.now
+    @ObservationIgnored private var lastRevision = ContinuousClock.now
 
     func resume() {
         if defaults.bool(forKey: "handsFree") { setEnabled(true) }
@@ -179,12 +198,14 @@ final class Voice {
             self.receive(segment, final: final)
         }
         input.level = { [weak self, weak input] level in
-            guard let self, let input, self.source === input, self.active, !self.finishing else { return }
-            self.level = self.level * 0.6 + level * 0.4
-            // Follow a steady room hum slowly, drops in level quickly.
+            guard let self, let input, self.source === input, !self.finishing, level.isFinite else { return }
+            // Learn steady room noise even before the wake. A quieter speaker
+            // in a quiet room may never reach the old fixed -44 dB threshold.
             let rate = level < self.noiseFloor ? 0.2 : 0.008
             self.noiseFloor += (level - self.noiseFloor) * rate
-            if level > max(0.26, min(0.72, self.noiseFloor + 0.14)) { self.lastSound = .now }
+            guard self.active else { return }
+            self.level = self.level * 0.6 + level * 0.4
+            if level > max(0.13, self.noiseFloor + 0.10) { self.lastSound = .now }
         }
         input.ended = { [weak self, weak input] error in
             guard let self, let input, self.source === input else { return }
@@ -192,12 +213,14 @@ final class Voice {
         }
         onChange()
         Task { [weak self] in
+            guard self?.source === input else { return }
             do {
                 try await input.start(background: mode == .wake, preferDictation: self?.recognition == .dictation)
                 guard let self, self.source === input else { return }
                 self.preparing = false
                 if mode == .wake && !self.active {
                     self.armed = true
+                    self.armedSince = .now
                     self.defaults.set(true, forKey: "handsFree")
                 } else if mode != .wake { self.capture() }
                 self.onChange()
@@ -214,7 +237,7 @@ final class Voice {
         active = true
         armed = false
         lastSound = .now
-        noiseFloor = 0
+        lastRevision = lastSound
         if mode == .wake {
             deadline = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(18))
@@ -241,15 +264,24 @@ final class Voice {
             return
         }
         if !active { capture() }
-        text = gate.text
+        // Quiet speech may fall below the level detector. A changing partial
+        // is evidence of continued speech, repeated identical updates aren't.
+        let revised = gate.text
+        if !final {
+            if revised == text { return }
+            if !segment.isEmpty { lastRevision = .now }
+        }
+        text = revised
+        if final && !editing && mode != .dictate {
+            if gate.latestControl == .cancel { cancel(); return }
+            if gate.latestControl == .mute { setEnabled(false); return }
+        }
         guard !finishing, mode == .wake || mode == .speak else { return }
         silence?.cancel()
         guard !text.isEmpty else { return }
         if final {
             // A separate final segment is itself a sentence boundary even
             // when short dictation omits punctuation.
-            if gate.latestControl == .cancel { cancel(); return }
-            if gate.latestControl == .mute { setEnabled(false); return }
             if gate.latestControl == .send { finish(); return }
             switch SpokenAction(text) {
             case .cancel: cancel(); return
@@ -265,7 +297,10 @@ final class Voice {
             try? await Task.sleep(for: .milliseconds(final ? 360 : 650))
             guard !Task.isCancelled, let self else { return }
             while !Task.isCancelled {
-                let remaining = quiet - self.lastSound.duration(to: .now)
+                // Give low-level speech a short stability window without
+                // restarting the whole silence interval for decoder latency.
+                let remaining = max(quiet - self.lastSound.duration(to: .now),
+                                    .milliseconds(850) - self.lastRevision.duration(to: .now))
                 if remaining <= .zero { self.finish(); return }
                 try? await Task.sleep(for: remaining)
             }
@@ -294,6 +329,11 @@ final class Voice {
     private func ended(_ error: Error?) {
         if let error { fail(error); return }
         guard active, finishing || mode == .dictate else { fail(SpeechFailure.stream); return }
+        if gate.unresolved {
+            cancel()
+            show("I missed the end. Please try again.")
+            return
+        }
         var command = gate.command
         let mode = editing ? Mode.edit : mode
         if let value = command, mode == .wake || mode == .speak {
@@ -316,6 +356,9 @@ final class Voice {
 
     private func fail(_ error: Error) {
         let interrupted = (error as? SpeechFailure) == .stream || (error as? SpeechFailure) == .format
+        // A successful, stable reconnect earns a fresh budget. Separate input
+        // changes over the day shouldn't consume one lifetime retry counter.
+        if let armedSince, armedSince.duration(to: .now) >= .seconds(30) { failures = 0 }
         if enabled && interrupted && failures < 3 {
             failures += 1
             reset()
@@ -347,12 +390,15 @@ final class Voice {
 
     private func reset() {
         editing = false
+        armedSince = nil
+        noiseFloor = 0
         retry?.cancel()
         deadline?.cancel()
         silence?.cancel()
         dismissal?.cancel()
-        source?.cancel()
+        let oldSource = source
         source = nil
+        oldSource?.cancel()
         gate = VoiceGate(manual: false)
         if active { onCapture(false) }
         active = false
