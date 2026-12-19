@@ -1,5 +1,10 @@
 # Changes
 
+## 2026-12-19 · Quiet speech follow-up
+
+- Fixed early completion when an opening pause preceded a quiet first phrase. Reproduced both CI failures with a delayed first word. Five focused tests and the staged app smoke check passed. The installed build 105 predates this change. [Handoff and outstanding checks](HANDOFF.md)
+- Refreshed the [README](../README.md) with the native Astra mark, setup steps, permission guidance and measured results. Moved the full operating reference to the [user guide](../docs/guide.md).
+
 ## 2026-12-19 · Permissions across updates
 
 - Reuse one local signing identity per Mac. Refuse an update that would change the configured identity. Keep the previous bundle on verification failure.
