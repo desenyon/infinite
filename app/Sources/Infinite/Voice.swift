@@ -261,7 +261,7 @@ final class Voice {
     @ObservationIgnored private var silence: Task<Void, Never>?
     @ObservationIgnored private var noiseFloor = 0.0
     @ObservationIgnored private var dismissal: Task<Void, Never>?
-    @ObservationIgnored private var lastSound = ContinuousClock.now
+    @ObservationIgnored private var lastSound: ContinuousClock.Instant?
     @ObservationIgnored private var lastRevision = ContinuousClock.now
     @ObservationIgnored private var expectedControl: SpokenAction?
 
@@ -330,8 +330,8 @@ final class Voice {
         dismissal?.cancel()
         active = true
         armed = false
-        lastSound = .now
-        lastRevision = lastSound
+        lastSound = nil
+        lastRevision = .now
         if mode == .micCheck {
             deadline = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(20))
@@ -367,12 +367,13 @@ final class Voice {
             return
         }
         if !active { capture() }
-        // Quiet speech may fall below the level detector. A changing partial
-        // is evidence of continued speech, repeated identical updates aren't.
+        // A quiet speaker can produce a final transcript before the meter
+        // detects any sound. Never count the wait for their first word as
+        // trailing silence. Repeated identical revisions do not extend it.
         let revised = gate.text
-        if !final {
-            if revised == text { return }
-            if !segment.isEmpty { lastRevision = .now }
+        if !final && revised == text { return }
+        if !segment.isEmpty, revised != text, !final || lastSound == nil {
+            lastRevision = .now
         }
         text = revised
         // The Settings test has no dispatch path, even for control words.
@@ -409,8 +410,10 @@ final class Voice {
             while !Task.isCancelled {
                 // Give low-level speech a short stability window without
                 // restarting the whole silence interval for decoder latency.
-                let remaining = max(quiet - self.lastSound.duration(to: .now),
-                                    stability - self.lastRevision.duration(to: .now))
+                let now = ContinuousClock.now
+                let lastActivity = self.lastSound ?? self.lastRevision
+                let remaining = max(quiet - lastActivity.duration(to: now),
+                                    stability - self.lastRevision.duration(to: now))
                 if remaining <= .zero {
                     if local { self.expectedControl = SpokenAction(self.text) }
                     self.finish()
@@ -431,7 +434,7 @@ final class Voice {
         if preparing || mode == .micCheck { cancel(); return }
         guard active, !finishing else { return }
         finishing = true
-        VoiceTiming.mark(.flush, silence: lastSound.duration(to: .now))
+        VoiceTiming.mark(.flush, silence: lastSound?.duration(to: .now))
         silence?.cancel()
         deadline?.cancel()
         deadline = Task { [weak self] in

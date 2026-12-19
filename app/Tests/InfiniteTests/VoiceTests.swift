@@ -258,6 +258,7 @@ func localAudioReplay() async throws {
     voice.onCommand = { _, text in commands.append(text) }
     voice.begin(.speak)
     for _ in 0..<100 where !voice.active { await Task.yield() }
+    try #require(voice.active && !voice.preparing)
     input.segment("Find my notes", true)
     try await Task.sleep(for: .seconds(1))
     input.level(0.8)
@@ -361,6 +362,11 @@ func localAudioReplay() async throws {
     let voice = Voice(defaults: defaults) { input }
     voice.begin(.speak)
     for _ in 0..<100 where voice.preparing { await Task.yield() }
+    try #require(voice.active && !voice.preparing)
+    // Wait before the first word, then speak below the meter threshold.
+    // Capture must survive until we resume, even without a partial result.
+    try await Task.sleep(for: .milliseconds(1100))
+    input.level(0.05)
     input.segment("Find my notes", true)
     try await Task.sleep(for: .milliseconds(960))
     input.level(0.17)
